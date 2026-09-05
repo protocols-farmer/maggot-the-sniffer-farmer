@@ -1,0 +1,42 @@
+{
+  "name": "server",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx watch --env-file=.env src/server.ts",
+    "build": "tsc && tsc-alias",
+    "start": "node --enable-source-maps dist/server.js",
+    "db:tables": "psql -U hwapyong -d hwapyong_db -h localhost -p 5432 -W -f ./migrations/1_creating_tables.sql",
+    "db:seed": "tsx --env-file=.env src/db/seed.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "packageManager": "pnpm@10.32.1",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.98.0",
+    "@google/genai": "^2.3.0",
+    "@upstash/redis": "^1.38.0",
+    "argon2": "^0.44.0",
+    "busboy": "^1.6.0",
+    "cloudinary": "^2.10.0",
+    "jsonwebtoken": "^9.0.3",
+    "pdfkit": "^0.18.0",
+    "pg": "^8.20.0",
+    "playwright": "^1.60.0",
+    "redis": "^5.12.1"
+  },
+  "devDependencies": {
+    "@types/busboy": "^1.5.4",
+    "@types/jsonwebtoken": "^9.0.10",
+    "@types/node": "^25.6.0",
+    "@types/pdfkit": "^0.17.6",
+    "@types/pg": "^8.20.0",
+    "dotenv-cli": "^11.0.0",
+    "tsc-alias": "^1.8.17",
+    "tsx": "^4.21.0",
+    "typescript": "^6.0.3"
+  }
+}
