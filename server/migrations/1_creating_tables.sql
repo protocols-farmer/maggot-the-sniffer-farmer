@@ -8,14 +8,12 @@ DROP TABLE IF EXISTS system_settings CASCADE;
 DROP TABLE IF EXISTS refresh_tokens CASCADE;
 DROP TABLE IF EXISTS users CASCADE;
 DROP TYPE IF EXISTS chat_role CASCADE;
-DROP TYPE IF EXISTS user_role CASCADE; 
+DROP TYPE IF EXISTS user_role CASCADE;
 DROP FUNCTION IF EXISTS set_updated_at CASCADE;
 
 -- --- 2. CORE SETUP ---
-CREATE EXTENSION IF NOT EXISTS "pgcrypto";
-
 -- Enum types
-CREATE TYPE user_role AS ENUM ('user', 'admin', 'super_admin'); 
+CREATE TYPE user_role AS ENUM ('user', 'admin', 'super_admin');
 CREATE TYPE chat_role AS ENUM ('user', 'ai');
 
 -- --- 3. UTILITY FUNCTIONS ---
@@ -31,13 +29,13 @@ CREATE TABLE users (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     username VARCHAR(20) UNIQUE NOT NULL CHECK (char_length(username) >= 3),
     profile_title VARCHAR(100) DEFAULT 'Member',
-    avatar_url VARCHAR(2048) DEFAULT 'https://res.cloudinary.com/dhr9zmb3i/image/upload/v1782116959/portfolio/p8f5k0lhoukdzptxy6fj.jpg',
+    avatar_url VARCHAR(2048) DEFAULT 'https://res.cloudinary.com/dhr9zmb3i/image/upload/v1782114895/avatar-fallback_jnzqae.jpg',
     password_hash VARCHAR(255) NOT NULL CHECK (char_length(password_hash) >= 60),
-    role user_role NOT NULL DEFAULT 'user', 
+    role user_role NOT NULL DEFAULT 'user',
     has_system_ai_access BOOLEAN NOT NULL DEFAULT false,
     prefer_system_ai_key BOOLEAN NOT NULL DEFAULT false,
-    gemini_api_key TEXT, -- Encrypted at rest using pgcrypto
-    claude_api_key TEXT, -- Encrypted at rest using pgcrypto
+    gemini_api_key TEXT, -- Encrypted at rest in Node.js using AES-256-GCM (gcm:v1)
+    claude_api_key TEXT, -- Encrypted at rest in Node.js using AES-256-GCM (gcm:v1)
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -47,8 +45,10 @@ CREATE TABLE refresh_tokens (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     token_hash VARCHAR(255) NOT NULL UNIQUE,
-    parent_token_id UUID REFERENCES refresh_tokens(id) ON DELETE SET NULL, 
+    parent_token_id UUID REFERENCES refresh_tokens(id) ON DELETE SET NULL,
+    family_id UUID NOT NULL DEFAULT gen_random_uuid(),
     is_revoked BOOLEAN NOT NULL DEFAULT false,
+    revoked_at TIMESTAMPTZ,
     expires_at TIMESTAMPTZ NOT NULL,
     user_agent VARCHAR(1024),
     ip_address VARCHAR(45),
@@ -59,7 +59,7 @@ CREATE TABLE refresh_tokens (
 CREATE TABLE system_settings (
     id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     is_maintenance BOOLEAN NOT NULL DEFAULT false,
-    maintenance_message VARCHAR(500) NOT NULL 
+    maintenance_message VARCHAR(500) NOT NULL
         CHECK (char_length(maintenance_message) BETWEEN 10 AND 500)
         DEFAULT 'System is under maintenance. Protocols are being updated.',
 
@@ -70,7 +70,7 @@ CREATE TABLE system_settings (
     updated_by UUID REFERENCES users(id) ON DELETE SET NULL
 );
 
-INSERT INTO system_settings (id, is_maintenance, allow_global_gemini, allow_global_claude) 
+INSERT INTO system_settings (id, is_maintenance, allow_global_gemini, allow_global_claude)
 VALUES (1, false, false, false);
 
 -- --- 7. THE AUDIT LOGS TABLE ---
@@ -78,8 +78,8 @@ CREATE TABLE audit_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
     admin_username VARCHAR(20) NOT NULL,
-    action VARCHAR(100) NOT NULL, 
-    details TEXT NOT NULL,        
+    action VARCHAR(100) NOT NULL,
+    details TEXT NOT NULL,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
 
     search_vector tsvector GENERATED ALWAYS AS (
@@ -94,17 +94,20 @@ CREATE TABLE scan_reports (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     target_url VARCHAR(2048) NOT NULL CHECK (char_length(target_url) <= 2048),
     scan_type VARCHAR(20) NOT NULL CHECK (scan_type IN ('url', 'repo')),
-    ai_provider VARCHAR(50) NOT NULL DEFAULT 'gemini', 
-    ai_model VARCHAR(50) NOT NULL DEFAULT 'gemini-3.6-flash', 
+    ai_provider VARCHAR(50) NOT NULL DEFAULT 'gemini',
+    ai_model VARCHAR(50) NOT NULL DEFAULT 'gemini-4-hydrogen',
     key_type VARCHAR(20) NOT NULL DEFAULT 'global' CHECK (key_type IN ('global', 'personal')),
-    
+
     status VARCHAR(20) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled')),
-    status_message TEXT, 
-    
+    status_message TEXT,
+
     engine_warnings TEXT[] DEFAULT '{}',
     scanned_by UUID REFERENCES users(id) ON DELETE SET NULL,
     total_chunks INTEGER NOT NULL DEFAULT 0,
     completed_chunks INTEGER NOT NULL DEFAULT 0,
+    recovery_attempts INTEGER NOT NULL DEFAULT 0,
+    raw_findings_cache JSONB,
+    raw_findings_context_cache TEXT,
     created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
 );
@@ -133,7 +136,7 @@ CREATE TABLE scan_findings (
 CREATE TABLE ai_token_logs (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     admin_id UUID REFERENCES users(id) ON DELETE SET NULL,
-    model_used VARCHAR(50) NOT NULL DEFAULT 'gemini-3.6-flash',
+    model_used VARCHAR(50) NOT NULL DEFAULT 'gemini-4-hydrogen',
     prompt_tokens INTEGER NOT NULL CHECK (prompt_tokens >= 0),
     completion_tokens INTEGER NOT NULL CHECK (completion_tokens >= 0),
     total_tokens INTEGER NOT NULL CHECK (total_tokens >= 0),
@@ -171,8 +174,10 @@ CREATE INDEX idx_ai_token_logs_admin_id ON ai_token_logs(admin_id);
 CREATE INDEX idx_report_chats_finding_id_time ON report_chats(finding_id, created_at ASC);
 
 -- Auth Optimization Indexes
+CREATE UNIQUE INDEX idx_users_username_lower ON users (lower(username));
 CREATE INDEX idx_refresh_tokens_user_id ON refresh_tokens(user_id);
 CREATE INDEX idx_refresh_tokens_token_hash ON refresh_tokens(token_hash);
+CREATE INDEX idx_refresh_tokens_family_id ON refresh_tokens(family_id);
 CREATE INDEX idx_refresh_tokens_expires_at ON refresh_tokens(expires_at);
 
 -- --- 13. AUTOMATION TRIGGERS ---

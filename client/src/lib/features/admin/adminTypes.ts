@@ -21,7 +21,6 @@ export interface SystemSettings {
   maintenance_message: string;
   allow_global_gemini: boolean;
   allow_global_claude: boolean;
-  updated_at: string;
 }
 
 export interface UpdateMaintenanceRequest {
@@ -42,12 +41,14 @@ export interface AuditLog {
 
 export interface SecurityBan {
   key: string;
-  type: "IP" | "USERNAME";
+  type: "IP" | "USERNAME" | "PAIR";
   target: string;
+  targetIp?: string;
+  targetUsername?: string;
   remainingSeconds: number;
 }
+
 export interface UpdateAiAccessRequest {
   targetUserId: string;
   hasAccess: boolean;
-  preferSystemKey: boolean;
 }

@@ -3,7 +3,7 @@ import { z } from "zod";
 
 export const updateRoleSchema = z.object({
   targetUserId: z.string().uuid("Invalid User ID format."),
-  newRole: z.enum(["user", "admin", "super_admin"], {
+  newRole: z.enum(["user", "admin"], {
     message: "Please select a valid role.",
   }),
 });
@@ -23,5 +23,4 @@ export const updateMaintenanceSchema = z.object({
 export const updateAiAccessSchema = z.object({
   targetUserId: z.string().uuid("Invalid User ID format."),
   hasAccess: z.boolean(),
-  preferSystemKey: z.boolean(),
 });

@@ -1,6 +1,6 @@
 //src/features/admin/admin.controller.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { json } from "node:stream/consumers";
+import { inspect } from "node:util";
 import jwt from "jsonwebtoken";
 import { adminService } from "./admin.service.js";
 import type { JWTPayload } from "../auth/auth.types.js";
@@ -12,13 +12,7 @@ import type {
   RevokeSessionsDTO,
   UpdateAiAccessDTO,
 } from "./admin.types.js";
-
-const ACCESS_TOKEN_SECRET = process.env["ACCESS_TOKEN_SECRET"];
-
-if (!ACCESS_TOKEN_SECRET) {
-  process.stderr.write("FATAL ERROR: ACCESS_TOKEN_SECRET is not defined.\n");
-  process.exit(1);
-}
+import { ACCESS_TOKEN_SECRET } from "../../config/env.js";
 
 export const adminController = {
   async listUsers(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -35,10 +29,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[listUsers] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[listUsers] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -46,7 +42,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[listUsers] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -60,7 +72,7 @@ export const adminController = {
       res.end(JSON.stringify({ users: results.rows as AdminUserDTO[] }));
     } catch (err) {
       process.stderr.write(
-        `[listUsers] DB Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[listUsers] DB Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -85,10 +97,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[changeUserRole] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[changeUserRole] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -96,7 +110,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[changeUserRole] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -105,11 +135,59 @@ export const adminController = {
 
     let body: UpdateRoleDTO;
     try {
-      body = (await json(req)) as UpdateRoleDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in admin changeUserRole: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as UpdateRoleDTO;
     } catch (err) {
       process.stderr.write(
-        `[changeUserRole] JSON Parse Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[changeUserRole] Body Read / JSON Parse Error: ${inspect(err, { depth: null })}\n`,
       );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Invalid JSON format." }));
@@ -117,7 +195,7 @@ export const adminController = {
     }
 
     try {
-      const validRoles = ["user", "admin", "super_admin"];
+      const validRoles = ["user", "admin"];
 
       if (!body.targetUserId || !validRoles.includes(body.newRole)) {
         res.statusCode = 400;
@@ -162,6 +240,7 @@ export const adminController = {
       const result = await adminService.updateUserRole(
         body.targetUserId,
         body.newRole,
+        decoded.id,
       );
 
       res.statusCode = 200;
@@ -174,7 +253,7 @@ export const adminController = {
       );
     } catch (err) {
       process.stderr.write(
-        `[changeUserRole] DB/Logic Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[changeUserRole] DB/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -199,13 +278,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[changeUserAiAccess] JWT Verify Error: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[changeUserAiAccess] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -213,7 +291,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[changeUserAiAccess] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -222,14 +316,59 @@ export const adminController = {
 
     let body: UpdateAiAccessDTO;
     try {
-      body = (await json(req)) as UpdateAiAccessDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in admin changeUserAiAccess: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as UpdateAiAccessDTO;
     } catch (err: any) {
       process.stderr.write(
-        `[changeUserAiAccess] JSON Parse Error: ${err.message}\nStack: ${err.stack}\n`,
+        `[changeUserAiAccess] Body Read / JSON Parse Error: ${inspect(err, { depth: null })}\n`,
       );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
-      );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Invalid JSON format." }));
@@ -293,10 +432,7 @@ export const adminController = {
       );
     } catch (err: any) {
       process.stderr.write(
-        `[changeUserAiAccess] DB/Logic Error: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[changeUserAiAccess] DB/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -322,10 +458,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[removeUser] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[removeUser] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -333,7 +471,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[removeUser] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -394,7 +548,7 @@ export const adminController = {
       res.end(JSON.stringify({ message: "User account deleted permanently" }));
     } catch (err) {
       process.stderr.write(
-        `[removeUser] DB/Logic Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[removeUser] DB/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -412,7 +566,7 @@ export const adminController = {
       );
     } catch (err) {
       process.stderr.write(
-        `[getSettings] DB Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[getSettings] DB Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -437,10 +591,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[updateSettings] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[updateSettings] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -448,7 +604,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[updateSettings] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -457,11 +629,59 @@ export const adminController = {
 
     let body: UpdateSystemSettingsDTO;
     try {
-      body = (await json(req)) as UpdateSystemSettingsDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in admin updateSettings: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as UpdateSystemSettingsDTO;
     } catch (err) {
       process.stderr.write(
-        `[updateSettings] JSON Parse Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[updateSettings] Body Read / JSON Parse Error: ${inspect(err, { depth: null })}\n`,
       );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Invalid JSON format." }));
@@ -525,7 +745,7 @@ export const adminController = {
       );
     } catch (err) {
       process.stderr.write(
-        `[updateSettings] DB/Logic Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[updateSettings] DB/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -551,10 +771,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[getLogs] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[getLogs] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -562,7 +784,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[getLogs] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -571,7 +809,8 @@ export const adminController = {
 
     try {
       const searchQuery = url.searchParams.get("q") || undefined;
-      const page = parseInt(url.searchParams.get("page") || "1", 10);
+      const rawPage = parseInt(url.searchParams.get("page") || "1", 10);
+      const page = Number.isNaN(rawPage) || rawPage < 1 ? 1 : rawPage;
       const limit = 20;
 
       const results = await adminService.getAuditLogs(searchQuery, page, limit);
@@ -591,7 +830,7 @@ export const adminController = {
       );
     } catch (err) {
       process.stderr.write(
-        `[getLogs] DB Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[getLogs] DB Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -616,10 +855,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[revokeSessions] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[revokeSessions] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -627,7 +868,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[revokeSessions] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -636,11 +893,59 @@ export const adminController = {
 
     let body: RevokeSessionsDTO;
     try {
-      body = (await json(req)) as RevokeSessionsDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in admin revokeSessions: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as RevokeSessionsDTO;
     } catch (err) {
       process.stderr.write(
-        `[revokeSessions] JSON Parse Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[revokeSessions] Body Read / JSON Parse Error: ${inspect(err, { depth: null })}\n`,
       );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.setHeader("Content-Type", "application/json");
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Invalid JSON format." }));
@@ -703,7 +1008,7 @@ export const adminController = {
       );
     } catch (err) {
       process.stderr.write(
-        `[revokeSessions] DB/Logic Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[revokeSessions] DB/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -728,10 +1033,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[getActiveBans] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[getActiveBans] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -739,7 +1046,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[getActiveBans] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -754,7 +1077,7 @@ export const adminController = {
       res.end(JSON.stringify({ bans }));
     } catch (err) {
       process.stderr.write(
-        `[getActiveBans] Redis/Logic Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[getActiveBans] Redis/Logic Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");
@@ -782,10 +1105,12 @@ export const adminController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err) {
       process.stderr.write(
-        `[liftBan] JWT Verify Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[liftBan] JWT Verify Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.setHeader("Content-Type", "application/json");
@@ -793,7 +1118,23 @@ export const adminController = {
       return;
     }
 
-    if (decoded.role !== "super_admin") {
+    let callerRole: string | undefined;
+    try {
+      const callerRes = await adminService.getUserById(decoded.id);
+      callerRole = callerRes.rows[0]?.role;
+    } catch (err) {
+      process.stderr.write(
+        `[liftBan] Caller Role DB Error: ${inspect(err, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.setHeader("Content-Type", "application/json");
+      res.end(
+        JSON.stringify({ error: "Failed to verify administrative privileges" }),
+      );
+      return;
+    }
+
+    if (callerRole !== "super_admin") {
       res.statusCode = 403;
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify({ error: "Forbidden: Super Admin only." }));
@@ -826,7 +1167,7 @@ export const adminController = {
       res.end(JSON.stringify({ message: "Security ban successfully lifted." }));
     } catch (err) {
       process.stderr.write(
-        `[liftBan] DB/Redis Error: ${(err as Error).message}\nStack: ${(err as Error).stack}\n`,
+        `[liftBan] DB/Redis Error: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.setHeader("Content-Type", "application/json");

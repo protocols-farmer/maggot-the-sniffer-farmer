@@ -1,4 +1,3 @@
-//src/features/ai/claude/claude.types.ts
 import type { ClaudeModelId } from "./claude.config.js";
 export type { ClaudeModelId };
 
@@ -14,12 +13,14 @@ export interface DatabaseScanReport {
   scan_type: "url" | "repo";
   ai_provider: string;
   ai_model: string;
+  key_type?: "global" | "personal";
   status: "pending" | "processing" | "completed" | "failed" | "cancelled";
   status_message: string | null;
   engine_warnings: string[];
   scanned_by: string | null;
   total_chunks: number;
   completed_chunks: number;
+  recovery_attempts?: number;
   created_at: Date;
   updated_at: Date;
 }

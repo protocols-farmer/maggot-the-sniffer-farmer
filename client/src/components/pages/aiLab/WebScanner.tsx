@@ -8,6 +8,7 @@ import Link from "next/link";
 import { RootState } from "@/lib/store";
 import { useScanUrlMutation } from "@/lib/features/ai/gemini/geminiApiSlice";
 import { useClaudeScanUrlMutation } from "@/lib/features/ai/claude/claudeApiSlice";
+import { useGetMaintenanceQuery } from "@/lib/features/admin/adminApiSlice";
 import { urlScanSchema } from "@/lib/features/ai/gemini/geminiSchema";
 import { claudeUrlScanSchema } from "@/lib/features/ai/claude/claudeSchema";
 import {
@@ -40,14 +41,21 @@ export default function WebScanner() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   const user = useSelector((state: RootState) => state.auth?.user);
+  const { data: maintData } = useGetMaintenanceQuery();
 
-  const keyStatus = getAiKeyStatus(user, selectedEngine);
+  const globalAllowed =
+    selectedEngine === "gemini"
+      ? maintData?.settings?.allow_global_gemini === true
+      : maintData?.settings?.allow_global_claude === true;
+
+  const keyStatus = getAiKeyStatus(user, selectedEngine, globalAllowed);
   const hasPersonalKey =
     selectedEngine === "gemini" ? !!user?.hasGeminiKey : !!user?.hasClaudeKey;
   const canUseSystemKeys =
     user?.has_system_ai_access === true ||
     user?.role === "admin" ||
-    user?.role === "super_admin";
+    user?.role === "super_admin" ||
+    globalAllowed;
 
   const [scanGeminiUrl, { isLoading: isGeminiLoading }] = useScanUrlMutation();
   const [scanClaudeUrl, { isLoading: isClaudeLoading }] =
@@ -105,6 +113,14 @@ export default function WebScanner() {
         global =
           err?.data?.error ||
           "The server rejected the scan request as invalid.";
+      } else if (err?.status === 429) {
+        global =
+          err?.data?.error ||
+          "Scan limit reached. Wait for your active scan to finish or try again later.";
+      } else if (err?.status === 503) {
+        global =
+          err?.data?.error ||
+          "The scan engine is busy right now. Please try again in a few minutes.";
       } else if (typeof err?.status === "number" && err.status >= 500) {
         global =
           err?.data?.error ||
@@ -123,12 +139,11 @@ export default function WebScanner() {
     >
       <div className="max-w-4xl mx-auto space-y-6">
         <Button
+          asChild
           variant="outline"
           className="rounded-none border-3 border-double"
         >
-          <Link href="/ai-lab" className="w-full">
-            Back to Dashboard
-          </Link>
+          <Link href="/ai-lab">Back to Dashboard</Link>
         </Button>
 
         <div className="relative border-3 border-double p-6 bg-card">
@@ -290,8 +305,12 @@ export default function WebScanner() {
               {isLoading ? `Dispatching to ${selectedEngine}...` : "Start Scan"}
             </button>
 
+            <p className="text-xs text-muted-foreground text-center">
+              Only scan sites you own or have permission to test.
+            </p>
+
             {formErrors.global && (
-              <div className="border-3 border-double border-destructive bg-destructive/10 text-destructive p-3 text-xs font-bold text-center  animate-in fade-in-50 duration-200">
+              <div className="border-3 border-double border-destructive bg-destructive/10 text-destructive p-3 text-xs font-bold text-center animate-in fade-in-50 duration-200">
                 {formErrors.global}
               </div>
             )}

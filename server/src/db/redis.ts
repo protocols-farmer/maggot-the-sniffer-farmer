@@ -1,19 +1,14 @@
 //src/db/redis.ts
 import { Redis } from "@upstash/redis";
-
-const url = process.env["UPSTASH_REDIS_REST_URL"];
-const token = process.env["UPSTASH_REDIS_REST_TOKEN"];
-
-if (!url || !token) {
-  process.stderr.write(
-    "FATAL ERROR: Upstash REST credentials are not defined in environment variables.\n",
-  );
-  process.exit(1);
-}
+import { inspect } from "node:util";
+import {
+  UPSTASH_REDIS_REST_URL,
+  UPSTASH_REDIS_REST_TOKEN,
+} from "../config/env.js";
 
 export const redisClient = new Redis({
-  url: url,
-  token: token,
+  url: UPSTASH_REDIS_REST_URL,
+  token: UPSTASH_REDIS_REST_TOKEN,
 });
 
 export const connectRedis = async (): Promise<void> => {
@@ -22,12 +17,7 @@ export const connectRedis = async (): Promise<void> => {
     console.log("🥹  Upstash Redis (REST) reachable and rate limiter active.");
   } catch (err) {
     process.stderr.write(
-      JSON.stringify({
-        level: "CRITICAL",
-        message: "Failed to reach Upstash Redis API",
-        error: (err as Error).message,
-        timestamp: new Date().toISOString(),
-      }) + "\n",
+      `[REDIS_CONNECT_RAW_ERROR] CRITICAL: Failed to reach Upstash Redis API: ${inspect(err, { depth: null })}\n`,
     );
   }
 };

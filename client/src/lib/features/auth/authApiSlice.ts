@@ -9,12 +9,18 @@ export const authApiSlice = createApi({
   endpoints: (builder) => ({
     banCheck: builder.query<
       { banned: boolean; remainingSeconds: number },
-      void
+      string | void
     >({
-      query: () => ({
-        url: "/auth/ban-check",
-        method: "GET",
-      }),
+      query: (username) => {
+        let url = "/auth/ban-check";
+        if (username) {
+          url += `?username=${encodeURIComponent(username)}`;
+        }
+        return {
+          url,
+          method: "GET",
+        };
+      },
     }),
 
     refreshToken: builder.mutation<AuthResponse, void>({
@@ -93,7 +99,7 @@ export const authApiSlice = createApi({
     }),
 
     changePassword: builder.mutation<
-      { message: string },
+      { message: string; code?: string },
       {
         currentPassword?: string;
         newPassword: string;

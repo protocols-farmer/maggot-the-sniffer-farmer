@@ -15,9 +15,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Menu, Heart, User } from "lucide-react";
 import Link from "next/link";
-
-import HomeCard from "./sideBarCards/HomeCard";
-import QuickNavigationCard from "./sideBarCards/QuickNavigationCard";
 import CornerFlourish from "@/components/shared/CornerFlourish";
 import Logo from "@/components/shared/Logo";
 
@@ -48,20 +45,6 @@ export default function MobileSidebar() {
               Mobile navigation menu
             </SheetDescription>
           </SheetHeader>
-
-          <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            <SheetClose asChild>
-              <div>
-                <HomeCard />
-              </div>
-            </SheetClose>
-
-            <SheetClose asChild>
-              <div>
-                <QuickNavigationCard />
-              </div>
-            </SheetClose>
-          </div>
 
           <div className="relative p-3 border-3  border-double flex flex-col gap-1">
             <CornerFlourish className="-top-1 -left-1 rotate-0" />

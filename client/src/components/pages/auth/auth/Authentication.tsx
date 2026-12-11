@@ -81,7 +81,8 @@ export default function Authentication() {
 
     const checkBanStatus = async () => {
       try {
-        const res = await triggerBanCheck().unwrap();
+        const trimmedUser = username.trim() || undefined;
+        const res = await triggerBanCheck(trimmedUser).unwrap();
         if (res.banned && res.remainingSeconds > 0) {
           setLockoutSeconds(res.remainingSeconds);
           setError("Too many failed attempts. Locked out.");
@@ -92,7 +93,7 @@ export default function Authentication() {
     };
 
     checkBanStatus();
-  }, [isLogin, triggerBanCheck]);
+  }, [isLogin, username, triggerBanCheck]);
 
   useEffect(() => {
     if (lockoutSeconds <= 0) return;
@@ -161,7 +162,12 @@ export default function Authentication() {
         setTimeout(() => router.push("/me"), 1200);
       }
     } catch (err: any) {
-      if (err.data?.remainingSeconds) {
+      if (!isLogin && err.status === 429) {
+        setError(
+          err.data?.error ||
+            "Too many signups from this network. Try again later.",
+        );
+      } else if (err.data?.remainingSeconds) {
         setLockoutSeconds(err.data.remainingSeconds);
         setError("Too many attempts. Locked out.");
       } else if (
@@ -269,7 +275,7 @@ export default function Authentication() {
                   value={password}
                   disabled={isSubmitting || (isLogin && lockoutSeconds > 0)}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isLogin ? "Enter password" : "Min. 6 characters"}
+                  placeholder={isLogin ? "Enter password" : "Min. 8 characters"}
                   autoComplete={isLogin ? "current-password" : "new-password"}
                   className="border-3 border-double rounded-none text-xs pr-10"
                 />

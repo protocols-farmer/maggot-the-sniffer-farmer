@@ -2,16 +2,13 @@
 export type SeverityLevel = "Low" | "Medium" | "High" | "Critical";
 
 export type ScanStatus =
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  "pending" | "processing" | "completed" | "failed" | "cancelled";
 
 export const CLAUDE_MODELS = {
-  SONNET_LATEST: "claude-sonnet-4-6",
-  OPUS_LATEST: "claude-opus-4-7",
-  HAIKU_LATEST: "claude-haiku-4-5",
+  HAIKU_LATEST: "claude-haiku-5-5",
+  SONNET_LATEST: "claude-sonnet-5-5",
+  OPUS_LATEST: "claude-opus-5-5",
+  FABLE_LATEST: "claude-fable-5-2",
 } as const;
 
 export type ClaudeModelId = (typeof CLAUDE_MODELS)[keyof typeof CLAUDE_MODELS];
@@ -26,31 +23,37 @@ export interface ClaudeModelInfo {
 
 export const CLAUDE_MODEL_CATALOG: readonly ClaudeModelInfo[] = [
   {
+    id: CLAUDE_MODELS.HAIKU_LATEST,
+    label: "Haiku 5.5",
+    tagline: "Fastest and cheapest",
+    strengths: "Quick turnaround on small repos and web sweeps.",
+    tradeoff: "Less depth on tricky multi-file logic.",
+  },
+  {
     id: CLAUDE_MODELS.SONNET_LATEST,
-    label: "Sonnet 4.6",
+    label: "Sonnet 5.5",
     tagline: "Balanced default",
-    strengths:
-      "Strong reasoning on real-world code. Solid pick for most scans.",
-    tradeoff: "Medium cost, medium speed.",
+    strengths: "Strong reasoning for most scans at a moderate cost.",
+    tradeoff: "Not as deep as Opus or Fable on the hardest targets.",
   },
   {
     id: CLAUDE_MODELS.OPUS_LATEST,
-    label: "Opus 4.7",
-    tagline: "Deepest analysis",
-    strengths:
-      "Best at multi-step reasoning, subtle vulns, complex architectures.",
-    tradeoff: "Slower and most expensive. Use on hard targets.",
+    label: "Opus 5.5",
+    tagline: "Deep analysis",
+    strengths: "Long, complex projects and subtle vulnerabilities.",
+    tradeoff: "Slower and costlier than Sonnet.",
   },
   {
-    id: CLAUDE_MODELS.HAIKU_LATEST,
-    label: "Haiku 4.5",
-    tagline: "Fastest & cheapest",
-    strengths: "Snappy turnaround on small repos and quick web sweeps.",
-    tradeoff: "Less depth on tricky multi-file logic.",
+    id: CLAUDE_MODELS.FABLE_LATEST,
+    label: "Fable 5.2",
+    tagline: "Most capable",
+    strengths: "Anthropic's most capable model, for the hardest long-running analysis.",
+    tradeoff: "The slowest and most expensive of the four.",
   },
 ] as const;
 
 export const DEFAULT_CLAUDE_MODEL: ClaudeModelId = CLAUDE_MODELS.SONNET_LATEST;
+
 export interface ScanRequestDTO {
   targetUrl: string;
   model?: ClaudeModelId;
@@ -81,6 +84,7 @@ export interface ScanReport {
   scanned_by: string | null;
   total_chunks: number;
   completed_chunks: number;
+  recovery_attempts?: number;
   created_at: string;
   updated_at: string;
   key_type?: "global" | "personal";
@@ -131,6 +135,7 @@ export type ChatRole = "user" | "ai";
 export interface ReportChatSession {
   id: string;
   report_id: string;
+  finding_id: string;
   user_id: string;
   role: ChatRole;
   message: string;
@@ -140,7 +145,7 @@ export interface ReportChatSession {
 
 export interface ChatMessageRequestDTO {
   message: string;
-  findingId?: string;
+  findingId: string;
   selectedModel?: string;
 }
 

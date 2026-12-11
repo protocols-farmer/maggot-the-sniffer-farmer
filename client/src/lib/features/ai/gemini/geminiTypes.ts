@@ -3,16 +3,13 @@
 export type SeverityLevel = "Low" | "Medium" | "High" | "Critical";
 
 export type ScanStatus =
-  | "pending"
-  | "processing"
-  | "completed"
-  | "failed"
-  | "cancelled";
+  "pending" | "processing" | "completed" | "failed" | "cancelled";
 
 export const GEMINI_MODELS = {
-  FLASH_LATEST: "gemini-3.6-flash",
   FLASH_LITE: "gemini-3.5-flash-lite",
-  PRO_STABLE: "gemini-2.5-pro",
+  HYDROGEN: "gemini-4-hydrogen",
+  NEON: "gemini-4-neon",
+  CARBON: "gemini-4-carbon",
 } as const;
 
 export type GeminiModelId = (typeof GEMINI_MODELS)[keyof typeof GEMINI_MODELS];
@@ -27,30 +24,36 @@ export interface GeminiModelInfo {
 
 export const GEMINI_MODEL_CATALOG: readonly GeminiModelInfo[] = [
   {
-    id: GEMINI_MODELS.FLASH_LATEST,
-    label: "Flash 3.6",
-    tagline: "Free-tier default",
-    strengths: "Fast & cheap. Solid for most scans on the free tier.",
-    tradeoff: "Less depth on complex multi-step reasoning.",
-  },
-  {
-    id: GEMINI_MODELS.PRO_STABLE,
-    label: "Pro 2.5",
-    tagline: "Deepest analysis (paid)",
-    strengths:
-      "Best Gemini for tricky vulns, multi-file repos, subtle logic flaws.",
-    tradeoff: "Paid tier. Slower and pricier than Flash.",
-  },
-  {
     id: GEMINI_MODELS.FLASH_LITE,
     label: "Flash-Lite 3.5",
-    tagline: "Cheapest & fastest",
-    strengths: "Snap analyses on small repos and quick web sweeps.",
-    tradeoff: "Most aggressive trade-off on depth.",
+    tagline: "Cheapest and fastest",
+    strengths: "Quick scans of small repos and websites at the lowest cost.",
+    tradeoff: "Least depth on complex, multi-file problems.",
+  },
+  {
+    id: GEMINI_MODELS.HYDROGEN,
+    label: "Hydrogen",
+    tagline: "Fast everyday default",
+    strengths: "Fast, well-rounded analysis for most scans.",
+    tradeoff: "Less depth than Neon and Carbon on the hardest findings.",
+  },
+  {
+    id: GEMINI_MODELS.NEON,
+    label: "Neon",
+    tagline: "Deeper reasoning",
+    strengths: "Stronger reasoning across multi-file code and tricky logic.",
+    tradeoff: "Slower than Hydrogen.",
+  },
+  {
+    id: GEMINI_MODELS.CARBON,
+    label: "Carbon",
+    tagline: "Deepest analysis",
+    strengths: "Spends the most thinking time to verify findings; built for security audits.",
+    tradeoff: "The slowest of the four.",
   },
 ] as const;
 
-export const DEFAULT_GEMINI_MODEL: GeminiModelId = GEMINI_MODELS.FLASH_LATEST;
+export const DEFAULT_GEMINI_MODEL: GeminiModelId = GEMINI_MODELS.HYDROGEN;
 
 export interface ScanRequestDTO {
   targetUrl: string;
@@ -82,6 +85,7 @@ export interface ScanReport {
   scanned_by: string | null;
   total_chunks: number;
   completed_chunks: number;
+  recovery_attempts?: number;
   key_type?: "global" | "personal";
   created_at: string;
   updated_at: string;
@@ -132,6 +136,7 @@ export type ChatRole = "user" | "ai";
 export interface ReportChatSession {
   id: string;
   report_id: string;
+  finding_id: string;
   user_id: string;
   role: ChatRole;
   message: string;
@@ -141,7 +146,7 @@ export interface ReportChatSession {
 
 export interface ChatMessageRequestDTO {
   message: string;
-  findingId?: string;
+  findingId: string;
   selectedModel?: string;
 }
 

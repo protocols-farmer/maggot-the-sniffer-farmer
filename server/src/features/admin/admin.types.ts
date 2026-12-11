@@ -6,6 +6,7 @@ export interface AdminUserDTO {
   username: string;
   role: UserRole;
   has_system_ai_access: boolean;
+  prefer_system_ai_key: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -47,8 +48,10 @@ export interface RevokeSessionsDTO {
 
 export interface SecurityBanDTO {
   key: string;
-  type: "IP" | "USERNAME";
+  type: "IP" | "USERNAME" | "PAIR";
   target: string;
+  targetIp?: string;
+  targetUsername?: string;
   remainingSeconds: number;
 }
 export interface UpdateAiAccessDTO {

@@ -21,13 +21,13 @@ export default function NotFound() {
 
         <div className="flex flex-col gap-3 text-center">
           <h1 className="bg-primary text-primary-foreground font-bold p-1 w-fit mx-auto">
-            Room Not Found
+            Page Not Found
           </h1>
 
           <div className="border-l-3 border-double pl-3 text-left">
             <p className="text-sm font-bold">
-              This room doesn't exist. Maybe it was deleted, maybe it was never
-              built, or maybe you typed the wrong key.
+              This page doesn't exist. Maybe it was moved, maybe it was deleted,
+              or maybe you typed the wrong URL.
             </p>
           </div>
         </div>
@@ -47,7 +47,7 @@ export default function NotFound() {
             </p>
             <p className="text-xs">
               <span className="text-primary font-bold">Dead Link —</span>{" "}
-              Someone might have linked to a post that got deleted.
+              Someone might have linked to a report or page that was removed.
             </p>
             <p className="text-xs">
               <span className="text-primary font-bold">
@@ -75,9 +75,9 @@ export default function NotFound() {
             variant="outline"
             className="border-3 border-double rounded-none flex-1 gap-1"
           >
-            <Link href="/computer">
+            <Link href="/ai-lab">
               <Search className="h-4 w-4" />
-              <span>Browse Posts</span>
+              <span>Open AI Lab</span>
             </Link>
           </Button>
         </div>

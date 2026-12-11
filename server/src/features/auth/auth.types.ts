@@ -11,6 +11,8 @@ export interface User {
   password_hash: string;
   gemini_api_key?: string;
   claude_api_key?: string;
+  has_gemini_key?: boolean;
+  has_claude_key?: boolean;
   prefer_system_ai_key?: boolean;
   has_system_ai_access?: boolean;
   created_at: Date;
@@ -22,7 +24,9 @@ export interface RefreshTokenSession {
   user_id: string;
   token_hash: string;
   parent_token_id: string | null;
+  family_id: string;
   is_revoked: boolean;
+  revoked_at: string | null;
   expires_at: string;
   user_agent: string | null;
   ip_address: string | null;

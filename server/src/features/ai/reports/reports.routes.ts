@@ -1,5 +1,6 @@
 //src/features/ai/reports/reports.routes.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { inspect } from "node:util";
 import { reportsController } from "./reports.controller.js";
 
 export const reportsRoutes = async ({
@@ -34,7 +35,14 @@ export const reportsRoutes = async ({
       return true;
     }
 
-    await reportsController.downloadPdf(req, res, reportId);
+    try {
+      await reportsController.downloadPdf(req, res, reportId);
+    } catch (err) {
+      process.stderr.write(
+        `[REPORTS_ROUTE_DOWNLOAD_PDF] reportsController.downloadPdf failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
@@ -59,7 +67,14 @@ export const reportsRoutes = async ({
       return true;
     }
 
-    await reportsController.getChatHistory(req, res, reportId);
+    try {
+      await reportsController.getChatHistory(req, res, reportId);
+    } catch (err) {
+      process.stderr.write(
+        `[REPORTS_ROUTE_GET_CHAT_HISTORY] reportsController.getChatHistory failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
@@ -84,7 +99,14 @@ export const reportsRoutes = async ({
       return true;
     }
 
-    await reportsController.sendMessage(req, res, reportId);
+    try {
+      await reportsController.sendMessage(req, res, reportId);
+    } catch (err) {
+      process.stderr.write(
+        `[REPORTS_ROUTE_SEND_MESSAGE] reportsController.sendMessage failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 

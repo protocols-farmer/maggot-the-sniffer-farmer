@@ -26,10 +26,12 @@ export default function MaintenanceGuard({
   const router = useRouter();
   const { user: currentUser } = useSelector((state: any) => state.auth);
 
-  const { data, error, isFetching, isSuccess, refetch } =
-    useGetMaintenanceQuery(undefined, {
+  const { data, error, isFetching, refetch } = useGetMaintenanceQuery(
+    undefined,
+    {
       pollingInterval: 8000,
-    });
+    },
+  );
 
   const [isMounted, setIsMounted] = useState(false);
   useEffect(() => {
@@ -152,15 +154,15 @@ export default function MaintenanceGuard({
   const isMaintenanceActive =
     (isMaintenanceStatus || data?.settings?.is_maintenance) ?? false;
   const maintenanceMessage =
+    (error as any)?.data?.message ||
     data?.settings?.maintenance_message ||
     "The system is currently undergoing critical updates.";
 
-  const isPrivilegedAdmin =
-    currentUser?.role === "super_admin" || currentUser?.role === "admin";
+  const isSuperAdmin = currentUser?.role === "super_admin";
   const isWhitelistedRoute =
     pathname === "/auth" || pathname.startsWith("/admin");
 
-  if (isMaintenanceActive && !isPrivilegedAdmin && !isWhitelistedRoute) {
+  if (isMaintenanceActive && !isSuperAdmin && !isWhitelistedRoute) {
     return (
       <div className="min-h-screen flex items-center justify-center p-3 lg:p-6">
         <div className="w-full max-w-md flex flex-col gap-6">

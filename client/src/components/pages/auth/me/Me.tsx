@@ -16,6 +16,7 @@ import {
   useLogoutMutation,
   useUploadAvatarMutation,
 } from "@/lib/features/auth/authApiSlice";
+import { useGetMaintenanceQuery } from "@/lib/features/admin/adminApiSlice";
 import { useTestGeminiConnectionMutation } from "@/lib/features/ai/gemini/geminiApiSlice";
 import { useTestClaudeConnectionMutation } from "@/lib/features/ai/claude/claudeApiSlice";
 import {
@@ -59,6 +60,7 @@ export default function Me() {
   const dispatch = useDispatch();
 
   const { user } = useSelector((state: RootState) => state.auth as any);
+  const { data: maintData } = useGetMaintenanceQuery();
 
   const targetId = searchParams.get("id");
   const isEditingOther = !!targetId && user?.role === "super_admin";
@@ -128,13 +130,19 @@ export default function Me() {
     updatingTarget === "logout";
 
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
+  const allowGlobalGemini = maintData?.settings?.allow_global_gemini === true;
+  const allowGlobalClaude = maintData?.settings?.allow_global_claude === true;
+  const canUseGeminiSystem =
+    user?.has_system_ai_access === true || isAdmin || allowGlobalGemini;
+  const canUseClaudeSystem =
+    user?.has_system_ai_access === true || isAdmin || allowGlobalClaude;
+  const canUseAnySystemKey = canUseGeminiSystem || canUseClaudeSystem;
 
   useEffect(() => {
     if (user && !isEditingOther) {
       setUsername(user.username);
       setProfileTitle(user.profile_title || "");
       setAvatarUrl(user.avatar_url || "");
-
       setPreferSystemAiKey(user.preferSystemAiKey === true);
     }
   }, [user, isEditingOther]);
@@ -209,8 +217,8 @@ export default function Me() {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    if (file.size > 5 * 1024 * 1024) {
-      setProfileFormError("Image size must be less than 5MB.");
+    if (file.size > 1024 * 1024) {
+      setProfileFormError("Image size must be under 1MB.");
       return;
     }
 
@@ -229,7 +237,7 @@ export default function Me() {
       setAvatarUrl(result.url);
       setAvatarInput("");
       flashSuccess(
-        "Image uploaded to Cloudinary. Click 'Update Profile' to save.",
+        "Image uploaded. Click 'Update Profile' to save your changes.",
       );
     } catch (err: any) {
       setProfileFormError(
@@ -252,7 +260,7 @@ export default function Me() {
     if (!validation.success) {
       setProfileFormError(
         validation.error.issues[0]?.message ||
-          "Invalid input detected in form fields.",
+          "Invalid input in profile fields.",
       );
       return;
     }
@@ -288,10 +296,7 @@ export default function Me() {
           "Couldn't reach the server. Check your connection and try again.",
         );
       } else {
-        setProfileFormError(
-          err.data?.error ||
-            "Failed to update profile. Server rejected the request.",
-        );
+        setProfileFormError(err.data?.error || "Failed to update profile.");
       }
     } finally {
       setUpdatingTarget(null);
@@ -324,7 +329,6 @@ export default function Me() {
 
     setUpdatingTarget("keys");
     try {
-      console.log("1. FRONTEND SENDING PAYLOAD:", payload);
       const result = await updateAccount(payload).unwrap();
       if (!isEditingOther) {
         dispatch(updateUser(result.user));
@@ -345,8 +349,8 @@ export default function Me() {
     setApiKeyFormError("");
     const payload: any = { id: targetId || undefined };
 
-    let remainingGemini = engine === "gemini" ? false : !!user?.hasGeminiKey;
-    let remainingClaude = engine === "claude" ? false : !!user?.hasClaudeKey;
+    const remainingGemini = engine === "gemini" ? false : !!user?.hasGeminiKey;
+    const remainingClaude = engine === "claude" ? false : !!user?.hasClaudeKey;
 
     if (engine === "gemini") {
       payload.geminiApiKey = "";
@@ -369,7 +373,7 @@ export default function Me() {
       if (!isEditingOther) {
         dispatch(updateUser(result.user));
       }
-      flashSuccess(`${engine} key removed securely.`);
+      flashSuccess(`${engine} key removed.`);
     } catch (err: any) {
       setApiKeyFormError(err.data?.error || `Failed to remove ${engine} key.`);
     } finally {
@@ -389,14 +393,14 @@ export default function Me() {
     if (!validation.success) {
       setPasswordFormError(
         validation.error.issues[0]?.message ||
-          "Invalid input detected in password fields.",
+          "Invalid input in password fields.",
       );
       return;
     }
 
     setUpdatingTarget("password");
     try {
-      await changePassword({
+      const result = await changePassword({
         currentPassword: isEditingOther ? undefined : currentPassword,
         newPassword,
         confirmPassword,
@@ -406,16 +410,21 @@ export default function Me() {
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+
+      const changedOwnPassword = !isEditingOther || targetId === user?.id;
+      if (result.code === "PASSWORD_CHANGED_RELOGIN" && changedOwnPassword) {
+        dispatch(logoutAction());
+        router.push("/auth");
+        return;
+      }
+
       flashSuccess(
         isEditingOther
           ? "User password reset successful."
           : "Password changed successfully.",
       );
     } catch (err: any) {
-      setPasswordFormError(
-        err.data?.error ||
-          "Password update failed. Server rejected the request.",
-      );
+      setPasswordFormError(err.data?.error || "Password update failed.");
     } finally {
       setUpdatingTarget(null);
     }
@@ -430,11 +439,11 @@ export default function Me() {
         dispatch(logoutAction());
         router.push("/auth");
       } else {
-        flashSuccess("Target account purged successfully.");
-        router.push("/admin/dashboard");
+        flashSuccess("User account deleted.");
+        router.push("/admin");
       }
-    } catch {
-      setError("Failed to delete user.");
+    } catch (err: any) {
+      setError(err?.data?.error || "Failed to delete user.");
     } finally {
       setUpdatingTarget(null);
     }
@@ -451,7 +460,7 @@ export default function Me() {
     } catch (err: any) {
       setGeminiStatus({
         type: "error",
-        text: err.data?.details || err.data?.error || "Authentication failed.",
+        text: err.data?.details || err.data?.error || "Connection test failed.",
       });
     }
   };
@@ -467,14 +476,17 @@ export default function Me() {
     } catch (err: any) {
       setClaudeStatus({
         type: "error",
-        text: err.data?.details || err.data?.error || "Authentication failed.",
+        text: err.data?.details || err.data?.error || "Connection test failed.",
       });
     }
   };
 
+  const hasAnyPersonalKey = !!user?.hasGeminiKey || !!user?.hasClaudeKey;
+  const isFallingBackToSystem = canUseAnySystemKey && !hasAnyPersonalKey;
+
   return (
     <AuthGuard
-      message="Account terminal locked. Please provide credentials to access security and profile settings."
+      message="Please log in to access your account and security settings."
       level="critical"
     >
       <section className="p-3 lg:p-6 min-h-screen border-3 border-double flex flex-col gap-6">
@@ -487,14 +499,14 @@ export default function Me() {
 
           <div className="flex gap-1 items-center text-primary">
             <h1 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
-              {isEditingOther ? "Administrative Override" : "Manage Account"}
+              {isEditingOther ? "Manage User Account" : "Manage Account"}
             </h1>
           </div>
           <div className="border-l-3 border-double pl-3">
-            <p className=" font-bold">
+            <p className="font-bold">
               {isEditingOther
                 ? `You are managing account ID: ${targetId}.`
-                : "You are the only user. Update profile or manage security settings."}
+                : "Update your profile details, API keys, or security settings."}
             </p>
           </div>
         </div>
@@ -524,7 +536,7 @@ export default function Me() {
           <CornerFlourish className="-bottom-1 -right-1 rotate-180" />
 
           <div className="flex gap-1 items-center text-primary">
-            <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit ">
+            <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
               {isEditingOther ? "Target User Details" : "Profile Details"}
             </h4>
           </div>
@@ -533,9 +545,7 @@ export default function Me() {
             {/* Avatar Row */}
             <div className="flex flex-col gap-1">
               <label className="text-sm font-bold text-primary flex items-center justify-between gap-1">
-                <span className="flex items-center gap-1">
-                  Avatar / Profile Picture
-                </span>
+                <span className="flex items-center gap-1">Profile Picture</span>
                 <span
                   className={cn(
                     "text-sm",
@@ -558,7 +568,7 @@ export default function Me() {
                       handleAddAvatarUrl();
                     }
                   }}
-                  placeholder="Paste URL or click upload icon..."
+                  placeholder="Paste image URL or click upload icon..."
                   maxLength={2048}
                   className="border-3 border-double rounded-none text-sm flex-1 disabled:opacity-50"
                   disabled={isAnyLoading}
@@ -594,7 +604,7 @@ export default function Me() {
                     disabled={isAnyLoading}
                     className="absolute inset-0 opacity-0 cursor-pointer disabled:cursor-not-allowed"
                     onChange={handleImageUpload}
-                    accept="image/*"
+                    accept="image/png,image/jpeg,image/gif,image/webp"
                   />
                 </div>
               </div>
@@ -695,12 +705,11 @@ export default function Me() {
                 {isUpdatingProfile && updatingTarget === "profile"
                   ? "Saving..."
                   : isEditingOther
-                    ? "Update Target Profile"
+                    ? "Update User Profile"
                     : "Update Profile"}
               </span>
             </Button>
 
-            {/* EXPLICIT ERROR SUMMARY DIV FOR PROFILE */}
             {profileFormError && (
               <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1">
                 <p className="text-sm text-destructive font-bold flex items-center gap-2">
@@ -713,329 +722,311 @@ export default function Me() {
         </div>
 
         {/* --- API KEYS CONFIGURATION SECTION (BYOK) --- */}
-        <div className="relative border-3 border-double p-3 flex flex-col gap-3">
-          <CornerFlourish className="-top-1 -left-1" />
-          <CornerFlourish className="-bottom-1 -right-1 rotate-180" />
+        {!isEditingOther && (
+          <div className="relative border-3 border-double p-3 flex flex-col gap-3">
+            <CornerFlourish className="-top-1 -left-1" />
+            <CornerFlourish className="-bottom-1 -right-1 rotate-180" />
 
-          <div className="flex gap-1 items-center text-primary">
-            <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
-              AI Processing Keys (BYOK)
-            </h4>
-          </div>
+            <div className="flex gap-1 items-center text-primary">
+              <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
+                AI Processing Keys (BYOK)
+              </h4>
+            </div>
 
-          <div className="border-l-3 border-double pl-3 flex flex-col gap-4">
-            <p className="text-sm opacity-80 max-w-2xl">
-              Provide your own API keys to bypass rate limits and utilize
-              premium AI models for security audits. Keys are encrypted at rest
-              and never displayed after saving.
-            </p>
-            {(() => {
-              const canUseSystemKeys =
-                user?.has_system_ai_access === true || isAdmin;
-              const hasAnyPersonalKey =
-                !!user?.hasGeminiKey || !!user?.hasClaudeKey;
-              const isFallingBackToSystem =
-                canUseSystemKeys && !hasAnyPersonalKey;
+            <div className="border-l-3 border-double pl-3 flex flex-col gap-4">
+              <p className="text-sm opacity-80 max-w-2xl">
+                Provide your own API keys to run scans with your personal quota.
+                Keys are encrypted at rest and never displayed after saving.
+              </p>
 
-              return (
-                <>
-                  {canUseSystemKeys && (
-                    <div className="flex flex-col gap-2 mb-2 mt-1">
-                      {user?.preferSystemAiKey ? (
-                        <div className="border-3 border-double border-primary bg-primary/10 p-3">
-                          <p className="text-sm font-bold text-primary">
-                            System Default Active: You are currently routing
-                            scans through the global system keys. Any personal
-                            keys below will be bypassed.
-                          </p>
-                        </div>
-                      ) : isFallingBackToSystem ? (
-                        <div className="border-3 border-double border-amber-500 bg-amber-500/10 p-3">
-                          <p className="text-sm font-bold text-amber-500">
-                            Fallback Active: You have no personal keys saved.
-                            Scans will use the global system keys by default.
-                          </p>
-                        </div>
-                      ) : null}
-
-                      {/* ADDED: only show the toggle when there's an actual personal key to ignore */}
-                      {hasAnyPersonalKey && (
-                        <label
-                          className={cn(
-                            "flex items-center gap-3 cursor-pointer p-3 border-3 border-double transition-colors w-fit",
-                            preferSystemAiKey
-                              ? "bg-primary/10 border-primary"
-                              : "bg-muted/30 hover:bg-muted/50",
-                          )}
-                        >
-                          <div
-                            className={cn(
-                              "w-4 h-4 border-2 flex items-center justify-center transition-colors",
-                              preferSystemAiKey
-                                ? "border-primary bg-primary"
-                                : "border-muted-foreground bg-transparent",
-                            )}
-                          >
-                            {preferSystemAiKey && (
-                              <Check className="h-3 w-3 text-primary-foreground" />
-                            )}
-                          </div>
-                          <input
-                            type="checkbox"
-                            checked={preferSystemAiKey}
-                            onChange={(e) => {
-                              console.log(
-                                "Checkbox clicked! New state:",
-                                e.target.checked,
-                              );
-                              setPreferSystemAiKey(e.target.checked);
-                            }}
-                            className="hidden"
-                            disabled={isAnyLoading}
-                          />
-                          <span
-                            className={cn(
-                              "text-sm font-bold select-none",
-                              preferSystemAiKey ? "text-primary" : "",
-                            )}
-                          >
-                            Force use of default system keys (Ignore personal
-                            keys)
-                          </span>
-                        </label>
-                      )}
-                    </div>
-                  )}
-
-                  {!canUseSystemKeys && !hasAnyPersonalKey && (
-                    <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1 mb-2">
-                      <p className="text-sm font-bold text-destructive flex items-center gap-2">
-                        <ShieldAlert className="h-4 w-4 shrink-0" />
-                        AI Access Restricted: You must provide a personal API
-                        key below to run scans.
+              {canUseAnySystemKey && (
+                <div className="flex flex-col gap-2 mb-2 mt-1">
+                  {user?.preferSystemAiKey ? (
+                    <div className="border-3 border-double border-primary bg-primary/10 p-3">
+                      <p className="text-sm font-bold text-primary">
+                        System Default Active: You are currently routing scans
+                        through the global system keys. Any personal keys below
+                        will be bypassed.
                       </p>
                     </div>
-                  )}
-                </>
-              );
-            })()}
+                  ) : isFallingBackToSystem ? (
+                    <div className="border-3 border-double border-primary bg-primary/10 p-3">
+                      <p className="text-sm font-bold text-primary">
+                        Fallback Active: You have no personal keys saved. Scans
+                        will use the global system keys by default.
+                      </p>
+                    </div>
+                  ) : null}
 
-            {/* Gemini Input */}
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <label className="text-sm font-bold text-blue-500">
-                  Google Gemini API Key
-                </label>
-                <div className="flex gap-3 items-center">
-                  {user?.prefer_system_ai_key &&
-                  (user?.has_system_ai_access || isAdmin) ? (
-                    <span className="text-sm font-bold text-blue-500">
-                      🟢 System Key Active
-                    </span>
-                  ) : user?.hasGeminiKey ? (
-                    <span className="text-sm font-bold text-blue-500">
-                      🔵 Personal Key Active
-                    </span>
-                  ) : user?.has_system_ai_access || isAdmin ? (
-                    <span className="text-sm font-bold text-blue-500">
-                      🟢 System Fallback
-                    </span>
-                  ) : (
-                    <span className="text-sm font-bold text-destructive opacity-80">
-                      🔴 No Access (Key Required)
-                    </span>
-                  )}
-
-                  {(user?.hasGeminiKey || isAdmin) && (
-                    <button
-                      onClick={handleTestGemini}
-                      disabled={isAnyLoading}
-                      className="text-sm cursor-pointer border-3 border-double p-1 font-bold text-blue-500 hover:text-blue-500/80 outline-none flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                  {hasAnyPersonalKey && (
+                    <label
+                      className={cn(
+                        "flex items-center gap-3 cursor-pointer p-3 border-3 border-double transition-colors w-fit",
+                        preferSystemAiKey
+                          ? "bg-primary/10 border-primary"
+                          : "bg-muted/30 hover:bg-muted/50",
+                      )}
                     >
-                      {isTestingGemini ? "Pinging..." : "Test Key"}
-                    </button>
-                  )}
-
-                  {user?.hasGeminiKey && (
-                    <button
-                      onClick={() => handleClearApiKey("gemini")}
-                      disabled={isAnyLoading}
-                      className="text-sm cursor-pointer border-3 border-double p-1 font-bold text-destructive hover:text-destructive/80 outline-none disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
-                    >
-                      {isUpdatingProfile && updatingTarget === "clear-gemini"
-                        ? "Clearing..."
-                        : "Clear Key"}
-                    </button>
+                      <div
+                        className={cn(
+                          "w-4 h-4 border-2 flex items-center justify-center transition-colors",
+                          preferSystemAiKey
+                            ? "border-primary bg-primary"
+                            : "border-muted-foreground bg-transparent",
+                        )}
+                      >
+                        {preferSystemAiKey && (
+                          <Check className="h-3 w-3 text-primary-foreground" />
+                        )}
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={preferSystemAiKey}
+                        onChange={(e) => setPreferSystemAiKey(e.target.checked)}
+                        className="hidden"
+                        disabled={isAnyLoading}
+                      />
+                      <span
+                        className={cn(
+                          "text-sm font-bold select-none",
+                          preferSystemAiKey ? "text-primary" : "",
+                        )}
+                      >
+                        Force use of default system keys (Ignore personal keys)
+                      </span>
+                    </label>
                   )}
                 </div>
+              )}
+
+              {!canUseAnySystemKey && !hasAnyPersonalKey && (
+                <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1 mb-2">
+                  <p className="text-sm font-bold text-destructive flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    AI Access Restricted: You must provide a personal API key
+                    below to run scans.
+                  </p>
+                </div>
+              )}
+
+              {/* Gemini Input */}
+              <div className="flex flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-sm font-bold text-primary">
+                    Google Gemini API Key
+                  </label>
+                  <div className="flex gap-3 items-center">
+                    {user?.preferSystemAiKey && canUseGeminiSystem ? (
+                      <span className="text-sm font-bold text-primary">
+                        🟢 System Key Active
+                      </span>
+                    ) : user?.hasGeminiKey ? (
+                      <span className="text-sm font-bold text-primary">
+                        🔵 Personal Key Active
+                      </span>
+                    ) : canUseGeminiSystem ? (
+                      <span className="text-sm font-bold text-primary">
+                        🟢 System Fallback
+                      </span>
+                    ) : (
+                      <span className="text-sm font-bold text-destructive opacity-80">
+                        🔴 No Access (Key Required)
+                      </span>
+                    )}
+
+                    {(user?.hasGeminiKey || canUseGeminiSystem) && (
+                      <button
+                        type="button"
+                        onClick={handleTestGemini}
+                        disabled={isAnyLoading}
+                        className="text-sm cursor-pointer border-3 border-double p-1 font-bold text-primary hover:text-primary/80 outline-none flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isTestingGemini ? "Testing..." : "Test Key"}
+                      </button>
+                    )}
+
+                    {user?.hasGeminiKey && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearApiKey("gemini")}
+                        disabled={isAnyLoading}
+                        className="text-sm cursor-pointer border-3 border-double p-1 font-bold text-destructive hover:text-destructive/80 outline-none disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isUpdatingProfile && updatingTarget === "clear-gemini"
+                          ? "Clearing..."
+                          : "Clear Key"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="relative">
+                  <Input
+                    type={showGeminiKey ? "text" : "password"}
+                    value={geminiApiKey}
+                    onChange={(e) => setGeminiApiKey(e.target.value)}
+                    placeholder={
+                      user?.hasGeminiKey
+                        ? "Enter new key to overwrite existing..."
+                        : "AIzaSy..."
+                    }
+                    className="border-3 border-double rounded-none text-sm pr-10"
+                    disabled={isAnyLoading}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowGeminiKey(!showGeminiKey)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-primary hover:text-primary/70 disabled:opacity-50"
+                    tabIndex={-1}
+                    disabled={isAnyLoading}
+                  >
+                    {showGeminiKey ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+                {geminiStatus.text && (
+                  <div
+                    className={cn(
+                      "text-xs font-bold mt-1 p-2 border-3 border-double flex gap-2 items-center",
+                      geminiStatus.type === "success"
+                        ? "bg-primary/10 text-primary border-primary"
+                        : "bg-destructive/10 text-destructive border-destructive",
+                    )}
+                  >
+                    {geminiStatus.type === "success" ? (
+                      <Check className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>{geminiStatus.text}</span>
+                  </div>
+                )}
               </div>
-              <div className="relative">
-                <Input
-                  type={showGeminiKey ? "text" : "password"}
-                  value={geminiApiKey}
-                  onChange={(e) => setGeminiApiKey(e.target.value)}
-                  placeholder={
-                    user?.hasGeminiKey
-                      ? "Enter new key to overwrite existing..."
-                      : "AIzaSy..."
-                  }
-                  className="border-3 border-double rounded-none text-sm pr-10 border-blue-500/50 focus-visible:ring-blue-500"
-                  disabled={isAnyLoading}
-                  autoComplete="off"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowGeminiKey(!showGeminiKey)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-blue-500 hover:text-blue-500/70 disabled:opacity-50"
-                  tabIndex={-1}
-                  disabled={isAnyLoading}
-                >
-                  {showGeminiKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
+
+              {/* Claude Input */}
+              <div className="flex flex-col gap-1 mt-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <label className="text-sm font-bold text-primary">
+                    Anthropic Claude API Key
+                  </label>
+                  <div className="flex gap-3 items-center">
+                    {user?.preferSystemAiKey && canUseClaudeSystem ? (
+                      <span className="text-sm font-bold text-primary">
+                        🟢 System Key Active
+                      </span>
+                    ) : user?.hasClaudeKey ? (
+                      <span className="text-sm font-bold text-primary">
+                        🔵 Personal Key Active
+                      </span>
+                    ) : canUseClaudeSystem ? (
+                      <span className="text-sm font-bold text-primary">
+                        🟢 System Fallback
+                      </span>
+                    ) : (
+                      <span className="text-sm font-bold text-destructive opacity-80">
+                        🔴 No Access (Key Required)
+                      </span>
+                    )}
+
+                    {(user?.hasClaudeKey || canUseClaudeSystem) && (
+                      <button
+                        type="button"
+                        onClick={handleTestClaude}
+                        disabled={isAnyLoading}
+                        className="text-sm font-bold border-3 border-double cursor-pointer p-1 text-primary hover:text-primary/80 outline-none flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+                      >
+                        {isTestingClaude ? "Testing..." : "Test Key"}
+                      </button>
+                    )}
+
+                    {user?.hasClaudeKey && (
+                      <button
+                        type="button"
+                        onClick={() => handleClearApiKey("claude")}
+                        disabled={isAnyLoading}
+                        className="text-sm font-bold border-3 border-double cursor-pointer p-1 text-destructive outline-none disabled:opacity-50 disabled:cursor-not-allowed hover:text-destructive/80"
+                      >
+                        {isUpdatingProfile && updatingTarget === "clear-claude"
+                          ? "Clearing..."
+                          : "Clear Key"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="relative">
+                  <Input
+                    type={showClaudeKey ? "text" : "password"}
+                    value={claudeApiKey}
+                    onChange={(e) => setClaudeApiKey(e.target.value)}
+                    placeholder={
+                      user?.hasClaudeKey
+                        ? "Enter new key to overwrite existing..."
+                        : "sk-ant-..."
+                    }
+                    className="border-3 border-double rounded-none text-sm pr-10"
+                    disabled={isAnyLoading}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowClaudeKey(!showClaudeKey)}
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-primary hover:text-primary/70 disabled:opacity-50"
+                    tabIndex={-1}
+                    disabled={isAnyLoading}
+                  >
+                    {showClaudeKey ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+                {claudeStatus.text && (
+                  <div
+                    className={cn(
+                      "text-xs font-bold mt-1 p-2 border-3 border-double flex gap-2 items-center",
+                      claudeStatus.type === "success"
+                        ? "bg-primary/10 text-primary border-primary"
+                        : "bg-destructive/10 text-destructive border-destructive",
+                    )}
+                  >
+                    {claudeStatus.type === "success" ? (
+                      <Check className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <AlertTriangle className="h-3 w-3 shrink-0" />
+                    )}
+                    <span>{claudeStatus.text}</span>
+                  </div>
+                )}
               </div>
-              {geminiStatus.text && (
-                <div
-                  className={cn(
-                    "text-[11px] font-bold mt-1 p-2 border-3 border-double flex gap-2 items-center",
-                    geminiStatus.type === "success"
-                      ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/30"
-                      : "bg-destructive/10 text-destructive border-destructive/30",
-                  )}
-                >
-                  {geminiStatus.type === "success" ? (
-                    <Check className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>{geminiStatus.text}</span>
+
+              <Button
+                onClick={handleUpdateApiKeys}
+                disabled={isAnyLoading}
+                variant="outline"
+                className="border-3 border-double rounded-none w-full sm:w-fit gap-1 mt-1"
+              >
+                <span>
+                  {isUpdatingProfile && updatingTarget === "keys"
+                    ? "Saving..."
+                    : "Update Saved Keys"}
+                </span>
+              </Button>
+
+              {apiKeyFormError && (
+                <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1">
+                  <p className="text-sm text-destructive font-bold flex items-center gap-2">
+                    <ShieldAlert className="h-4 w-4 shrink-0" />
+                    <span>{apiKeyFormError}</span>
+                  </p>
                 </div>
               )}
             </div>
-
-            {/* Claude Input */}
-            <div className="flex flex-col gap-1 mt-2">
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <label className="text-sm font-bold text-amber-500">
-                  Anthropic Claude API Key
-                </label>
-                <div className="flex gap-3 items-center">
-                  {user?.prefer_system_ai_key &&
-                  (user?.has_system_ai_access || isAdmin) ? (
-                    <span className="text-sm font-bold text-amber-500">
-                      🟢 System Key Active
-                    </span>
-                  ) : user?.hasClaudeKey ? (
-                    <span className="text-sm font-bold text-amber-500">
-                      🔵 Personal Key Active
-                    </span>
-                  ) : user?.has_system_ai_access || isAdmin ? (
-                    <span className="text-sm font-bold text-amber-500">
-                      🟢 System Fallback
-                    </span>
-                  ) : (
-                    <span className="text-sm font-bold text-destructive opacity-80">
-                      🔴 No Access (Key Required)
-                    </span>
-                  )}
-
-                  {(user?.hasClaudeKey || isAdmin) && (
-                    <button
-                      onClick={handleTestClaude}
-                      disabled={isAnyLoading}
-                      className="text-sm font-bold border-3 border-double cursor-pointer p-1 text-amber-500 hover:text-amber-500/80 outline-none flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {isTestingClaude ? "Pinging..." : "Test Key"}
-                    </button>
-                  )}
-
-                  {user?.hasClaudeKey && (
-                    <button
-                      onClick={() => handleClearApiKey("claude")}
-                      disabled={isAnyLoading}
-                      className="text-sm font-bold border-3 border-double cursor-pointer p-1 text-destructive outline-none disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline hover:text-destructive/80"
-                    >
-                      {isUpdatingProfile && updatingTarget === "clear-claude"
-                        ? "Clearing..."
-                        : "Clear Key"}
-                    </button>
-                  )}
-                </div>
-              </div>
-              <div className="relative">
-                <Input
-                  type={showClaudeKey ? "text" : "password"}
-                  value={claudeApiKey}
-                  onChange={(e) => setClaudeApiKey(e.target.value)}
-                  placeholder={
-                    user?.hasClaudeKey
-                      ? "Enter new key to overwrite existing..."
-                      : "sk-ant-..."
-                  }
-                  className="border-3 border-double rounded-none text-sm pr-10 border-amber-500/50 focus-visible:ring-amber-500"
-                  disabled={isAnyLoading}
-                  autoComplete="off"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowClaudeKey(!showClaudeKey)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 text-amber-500 hover:text-amber-500/70 disabled:opacity-50"
-                  tabIndex={-1}
-                  disabled={isAnyLoading}
-                >
-                  {showClaudeKey ? (
-                    <EyeOff className="h-4 w-4" />
-                  ) : (
-                    <Eye className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-              {claudeStatus.text && (
-                <div
-                  className={cn(
-                    "text-[11px] font-bold mt-1 p-2 border-3 border-double flex gap-2 items-center",
-                    claudeStatus.type === "success"
-                      ? "bg-emerald-500/10 text-emerald-500 border-emerald-500/30"
-                      : "bg-destructive/10 text-destructive border-destructive/30",
-                  )}
-                >
-                  {claudeStatus.type === "success" ? (
-                    <Check className="h-3 w-3 shrink-0" />
-                  ) : (
-                    <AlertTriangle className="h-3 w-3 shrink-0" />
-                  )}
-                  <span>{claudeStatus.text}</span>
-                </div>
-              )}
-            </div>
-
-            <Button
-              onClick={handleUpdateApiKeys}
-              disabled={isAnyLoading}
-              variant="outline"
-              className="border-3 border-double rounded-none w-full sm:w-fit gap-1 mt-1"
-            >
-              <span>
-                {isUpdatingProfile && updatingTarget === "keys"
-                  ? "Encrypting..."
-                  : "Update Saved Keys"}
-              </span>
-            </Button>
-
-            {/* EXPLICIT ERROR SUMMARY DIV FOR API KEYS */}
-            {apiKeyFormError && (
-              <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1">
-                <p className="text-sm text-destructive font-bold flex items-center gap-2">
-                  <ShieldAlert className="h-4 w-4 shrink-0" />
-                  <span>{apiKeyFormError}</span>
-                </p>
-              </div>
-            )}
           </div>
-        </div>
+        )}
 
         {/* --- PASSWORD SECTION --- */}
         <div className="relative border-3 border-double p-3 flex flex-col gap-3">
@@ -1043,8 +1034,8 @@ export default function Me() {
           <CornerFlourish className="-bottom-1 -right-1 rotate-180" />
 
           <div className="flex gap-1 items-center text-primary">
-            <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit ">
-              {isEditingOther ? "Reset Target Password" : "Change Password"}
+            <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
+              {isEditingOther ? "Reset User Password" : "Change Password"}
             </h4>
           </div>
 
@@ -1089,7 +1080,7 @@ export default function Me() {
             <div className="flex flex-col gap-1">
               <label className="text-sm font-bold text-primary flex justify-between items-center">
                 <span>
-                  {isEditingOther ? "New System Password" : "New Password"}
+                  {isEditingOther ? "New User Password" : "New Password"}
                 </span>
                 <span
                   className={cn(
@@ -1107,7 +1098,7 @@ export default function Me() {
                   type={showNewPassword ? "text" : "password"}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Min. 6 characters"
+                  placeholder="Min. 8 characters"
                   className="border-3 border-double rounded-none text-sm pr-10"
                   disabled={isAnyLoading}
                   autoComplete="new-password"
@@ -1163,12 +1154,11 @@ export default function Me() {
                 {isChangingPassword && updatingTarget === "password"
                   ? "Updating..."
                   : isEditingOther
-                    ? "Force Password Reset"
+                    ? "Reset Password"
                     : "Change Password"}
               </span>
             </Button>
 
-            {/* EXPLICIT ERROR SUMMARY DIV FOR PASSWORD */}
             {passwordFormError && (
               <div className="border-3 border-double border-destructive bg-destructive/10 p-3 mt-1">
                 <p className="text-sm text-destructive font-bold flex items-center gap-2">
@@ -1188,14 +1178,14 @@ export default function Me() {
           <CornerFlourish className="-bottom-1 -right-1 rotate-180 text-destructive" />
 
           <div className="flex gap-1 items-center text-destructive">
-            <h4 className=" font-bold p-1 w-fit ">Danger Zone</h4>
+            <h4 className="font-bold p-1 w-fit">Danger Zone</h4>
           </div>
 
           <div className="border-l-3 border-double border-destructive pl-3 flex flex-col gap-3">
             <p className="text-sm">
               {isEditingOther
-                ? "Permanently purge this user account from the system."
-                : "Permanently remove your identity or end the session."}
+                ? "Permanently delete this user account."
+                : "Log out of your session or permanently delete your account."}
             </p>
 
             {!isEditingOther && (

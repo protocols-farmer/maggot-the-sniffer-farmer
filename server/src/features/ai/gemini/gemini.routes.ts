@@ -1,5 +1,6 @@
 //src/features/ai/gemini/gemini.routes.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { inspect } from "node:util";
 import { geminiController } from "./gemini.controller.js";
 
 export const geminiRoutes = async ({
@@ -17,22 +18,50 @@ export const geminiRoutes = async ({
     pathname === "/api/v1/ai/gemini/test-connection" &&
     req.method === "GET"
   ) {
-    await geminiController.testConnection(req, res);
+    try {
+      await geminiController.testConnection(req, res);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_TEST_CONNECTION] geminiController.testConnection failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
   if (pathname === "/api/v1/ai/gemini/scan-url" && req.method === "POST") {
-    await geminiController.scanUrl(req, res);
+    try {
+      await geminiController.scanUrl(req, res);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_SCAN_URL] geminiController.scanUrl failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
   if (pathname === "/api/v1/ai/gemini/scan-repo" && req.method === "POST") {
-    await geminiController.scanRepo(req, res);
+    try {
+      await geminiController.scanRepo(req, res);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_SCAN_REPO] geminiController.scanRepo failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
   if (pathname === "/api/v1/ai/gemini/history" && req.method === "GET") {
-    await geminiController.getHistory(req, res);
+    try {
+      await geminiController.getHistory(req, res);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_GET_HISTORY] geminiController.getHistory failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
@@ -57,7 +86,14 @@ export const geminiRoutes = async ({
       return true;
     }
 
-    await geminiController.cancelScan(req, res, reportId);
+    try {
+      await geminiController.cancelScan(req, res, reportId);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_CANCEL_SCAN] geminiController.cancelScan failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 
@@ -79,7 +115,14 @@ export const geminiRoutes = async ({
       return true;
     }
 
-    await geminiController.getReport(req, res, reportId);
+    try {
+      await geminiController.getReport(req, res, reportId);
+    } catch (err) {
+      process.stderr.write(
+        `[GEMINI_ROUTE_GET_REPORT] geminiController.getReport failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+      );
+      throw err;
+    }
     return true;
   }
 

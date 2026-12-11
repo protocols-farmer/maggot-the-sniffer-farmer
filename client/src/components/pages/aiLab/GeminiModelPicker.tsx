@@ -21,7 +21,7 @@ export default function GeminiModelPicker({
   return (
     <div className="flex flex-col gap-2 border-3 border-double p-3 bg-background">
       <span className="text-xs font-bold text-blue-500">Gemini Model</span>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2">
         {GEMINI_MODEL_CATALOG.map((m) => {
           const active = value === m.id;
           return (

@@ -30,6 +30,7 @@ export interface ReportChatSession {
   user_id: string;
   role: ChatRole;
   message: string;
+  key_type?: "global" | "personal";
   created_at: Date;
 }
 

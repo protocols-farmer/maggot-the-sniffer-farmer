@@ -19,6 +19,7 @@ import {
   useGetClaudeChatHistoryQuery,
   useSendClaudeChatMessageMutation,
 } from "@/lib/features/ai/claude/claudeApiSlice";
+import { useGetMaintenanceQuery } from "@/lib/features/admin/adminApiSlice";
 import {
   GEMINI_MODEL_CATALOG,
   GEMINI_MODELS,
@@ -29,6 +30,8 @@ import {
 } from "@/lib/features/ai/claude/claudeTypes";
 import CornerFlourish from "@/components/shared/CornerFlourish";
 import { getAiKeyStatus } from "@/lib/features/ai/aiKeyStatus";
+
+const MAX_CHAT_CHARS = 4000;
 
 interface ChatWithAIProps {
   reportId: string;
@@ -42,20 +45,22 @@ export default function ChatWithAI({
   findingId,
 }: ChatWithAIProps) {
   const user = useSelector((state: RootState) => state.auth?.user);
+  const { data: maintData } = useGetMaintenanceQuery();
+
+  const normalizedEngine = engine === "claude" ? "claude" : "gemini";
+  const globalAllowed =
+    normalizedEngine === "claude"
+      ? maintData?.settings?.allow_global_claude === true
+      : maintData?.settings?.allow_global_gemini === true;
+
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
-  const canUseSystemKeys = user?.has_system_ai_access === true || isAdmin;
+  const canUseSystemKeys =
+    user?.has_system_ai_access === true || isAdmin || globalAllowed;
 
   const hasPersonalKey =
-    engine === "gemini"
-      ? !!user?.hasGeminiKey
-      : engine === "claude"
-        ? !!user?.hasClaudeKey
-        : false;
+    normalizedEngine === "gemini" ? !!user?.hasGeminiKey : !!user?.hasClaudeKey;
 
-  const keyStatus = getAiKeyStatus(
-    user,
-    engine === "claude" ? "claude" : "gemini",
-  );
+  const keyStatus = getAiKeyStatus(user, normalizedEngine, globalAllowed);
 
   const [message, setMessage] = useState("");
   const [chatError, setChatError] = useState("");
@@ -64,18 +69,18 @@ export default function ChatWithAI({
   const scrollRef = useRef<HTMLDivElement>(null);
 
   const availableModels =
-    engine === "claude" ? CLAUDE_MODEL_CATALOG : GEMINI_MODEL_CATALOG;
+    normalizedEngine === "claude" ? CLAUDE_MODEL_CATALOG : GEMINI_MODEL_CATALOG;
 
   const defaultModelId =
-    engine === "claude"
+    normalizedEngine === "claude"
       ? CLAUDE_MODELS.HAIKU_LATEST
-      : GEMINI_MODELS.FLASH_LATEST;
+      : GEMINI_MODELS.FLASH_LITE;
   const [selectedModel, setSelectedModel] = useState<string>(defaultModelId);
 
   const { data: geminiData, isFetching: isGeminiFetching } =
     useGetChatHistoryQuery(
       { reportId, findingId },
-      { skip: engine !== "gemini" },
+      { skip: normalizedEngine !== "gemini" },
     );
   const [sendGeminiMessage, { isLoading: isGeminiSending }] =
     useSendChatMessageMutation();
@@ -83,15 +88,17 @@ export default function ChatWithAI({
   const { data: claudeData, isFetching: isClaudeFetching } =
     useGetClaudeChatHistoryQuery(
       { reportId, findingId },
-      { skip: engine !== "claude" },
+      { skip: normalizedEngine !== "claude" },
     );
   const [sendClaudeMessage, { isLoading: isClaudeSending }] =
     useSendClaudeChatMessageMutation();
 
   const history =
-    engine === "claude" ? claudeData?.history : geminiData?.history;
-  const isFetching = engine === "claude" ? isClaudeFetching : isGeminiFetching;
-  const isSending = engine === "claude" ? isClaudeSending : isGeminiSending;
+    normalizedEngine === "claude" ? claudeData?.history : geminiData?.history;
+  const isFetching =
+    normalizedEngine === "claude" ? isClaudeFetching : isGeminiFetching;
+  const isSending =
+    normalizedEngine === "claude" ? isClaudeSending : isGeminiSending;
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -124,6 +131,13 @@ export default function ChatWithAI({
     ).trim();
     if (!finalMessage || isSending) return;
 
+    if (finalMessage.length > MAX_CHAT_CHARS) {
+      setChatError(
+        `Message is too long. Maximum allowed length is ${MAX_CHAT_CHARS} characters.`,
+      );
+      return;
+    }
+
     setChatError("");
     setLastAttemptedMessage(finalMessage);
 
@@ -135,7 +149,7 @@ export default function ChatWithAI({
     };
 
     try {
-      if (engine === "claude") {
+      if (normalizedEngine === "claude") {
         await sendClaudeMessage(payload).unwrap();
       } else {
         await sendGeminiMessage(payload).unwrap();
@@ -145,9 +159,7 @@ export default function ChatWithAI({
     } catch (err: any) {
       setChatError(
         err?.data?.error ||
-          err?.error ||
-          err?.message ||
-          "Transmission failed. Ensure you have network connectivity.",
+          "Failed to send message. Check your connection and try again.",
       );
     }
   };
@@ -167,12 +179,12 @@ export default function ChatWithAI({
       <div className="border-b-3 border-double p-3 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 bg-card">
         <div className="flex items-center gap-2">
           <div className="w-2 h-2 rounded-none bg-primary animate-pulse" />
-          <h3 className="text-sm font-bold  tracking-wider">AI Assistant</h3>
+          <h3 className="text-sm font-bold tracking-wider">AI Assistant</h3>
         </div>
 
         <div className="flex items-center gap-2 w-full sm:w-auto">
-          <label className="text-sm font-bold  opacity-80 whitespace-nowrap">
-            Compute:
+          <label className="text-sm font-bold opacity-80 whitespace-nowrap">
+            Model:
           </label>
           <select
             value={selectedModel}
@@ -198,9 +210,8 @@ export default function ChatWithAI({
             Loading chat history...
           </div>
         ) : history?.length === 0 ? (
-          <div className="text-sm font-bold text-center opacity-50 mt-8 ">
-            Ask for remediation advice or an explanation of this specific
-            finding.
+          <div className="text-sm font-bold text-center opacity-50 mt-8">
+            Ask for remediation advice or an explanation of this finding.
           </div>
         ) : (
           history?.map((msg) => (
@@ -213,7 +224,7 @@ export default function ChatWithAI({
                   : "self-start items-start",
               )}
             >
-              <span className="text-sm font-bold  opacity-50 mb-1">
+              <span className="text-sm font-bold opacity-50 mb-1">
                 {msg.role === "user" ? "YOU" : `AI (${engine})`}
               </span>
               <div
@@ -240,26 +251,19 @@ export default function ChatWithAI({
 
         {isSending && (
           <div className="self-start flex flex-col max-w-[90%] w-full">
-            <span className="text-sm font-bold  opacity-50 mb-1">
+            <span className="text-sm font-bold opacity-50 mb-1">
               AI ({engine})
             </span>
-            <div
-              className={cn(
-                "border-3 border-double p-3 text-xs font-bold flex flex-col gap-1 transition-colors",
-                elapsedSeconds > 15
-                  ? "border-yellow-500 text-yellow-500 bg-yellow-500/10"
-                  : "border-primary text-primary bg-primary/10",
-              )}
-            >
+            <div className="border-3 border-double border-primary text-primary bg-primary/10 p-3 text-xs font-bold flex flex-col gap-1 transition-colors">
               <span className="animate-pulse">
                 {elapsedSeconds > 15
-                  ? " AI is running deep analysis... "
-                  : "Processing request... "}
+                  ? "Still working on a response..."
+                  : "Generating reply..."}
               </span>
               <span className="opacity-80 font-medium">
                 {elapsedSeconds > 15
-                  ? "The AI provider is taking longer than expected. Please wait."
-                  : "Sending prompt to AI model."}
+                  ? "The AI provider is taking longer than usual. Please wait."
+                  : "Sending your question to the AI model."}
               </span>
               <span className="opacity-60 mt-1 font-mono text-sm">
                 Time elapsed: {elapsedSeconds}s
@@ -273,45 +277,29 @@ export default function ChatWithAI({
         <div
           className={cn(
             "flex flex-col sm:flex-row items-start sm:items-center justify-between border-3 border-double p-2 gap-2",
-            keyStatus.type === "global-forced" &&
-              "border-orange-500 bg-orange-500/10",
-            (keyStatus.type === "personal-active" ||
-              keyStatus.type === "personal-only") &&
-              "border-blue-500 bg-blue-500/10",
-            keyStatus.type === "global-fallback" &&
-              "border-emerald-500 bg-emerald-500/10",
-            keyStatus.type === "restricted" &&
-              "border-destructive bg-destructive/10",
+            keyStatus.type === "restricted"
+              ? "border-destructive bg-destructive/10"
+              : "border-primary bg-primary/10",
           )}
         >
           <span
             className={cn(
               "text-xs font-bold flex items-center gap-2",
-              keyStatus.type === "global-forced" &&
-                "text-orange-600 dark:text-orange-500",
-              (keyStatus.type === "personal-active" ||
-                keyStatus.type === "personal-only") &&
-                "text-blue-600 dark:text-blue-500",
-              keyStatus.type === "global-fallback" &&
-                "text-emerald-600 dark:text-emerald-500",
-              keyStatus.type === "restricted" && "text-destructive",
+              keyStatus.type === "restricted"
+                ? "text-destructive"
+                : "text-primary",
             )}
           >
             {keyStatus.label}
           </span>
           {keyStatus.ctaText && (
             <Link
-              href="/auth/me"
+              href="/me"
               className={cn(
                 "text-xs font-bold hover:underline",
-                keyStatus.type === "global-forced" &&
-                  "text-orange-600 dark:text-orange-500",
-                (keyStatus.type === "personal-active" ||
-                  keyStatus.type === "personal-only") &&
-                  "text-blue-600 dark:text-blue-500",
-                keyStatus.type === "global-fallback" &&
-                  "text-emerald-600 dark:text-emerald-500",
-                keyStatus.type === "restricted" && "text-destructive",
+                keyStatus.type === "restricted"
+                  ? "text-destructive"
+                  : "text-primary",
               )}
             >
               {keyStatus.ctaText} in settings
@@ -324,25 +312,41 @@ export default function ChatWithAI({
         onSubmit={handleSendMessage}
         className="border-t-3 border-double flex flex-col sm:flex-row bg-card"
       >
-        <textarea
-          value={message}
-          onChange={(e) => setMessage(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder="Ask about this vulnerability... (Shift+Enter for new line)"
-          disabled={
-            isSending || isFetching || (!hasPersonalKey && !canUseSystemKeys)
-          }
-          className="flex-1 bg-transparent border-none outline-none p-3 text-xs resize-none min-h-12.5 disabled:opacity-50"
-          rows={2}
-        />
+        <div className="flex-1 flex flex-col">
+          <textarea
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            onKeyDown={handleKeyDown}
+            maxLength={MAX_CHAT_CHARS}
+            placeholder="Ask about this vulnerability... (Shift+Enter for new line)"
+            disabled={
+              isSending || isFetching || (!hasPersonalKey && !canUseSystemKeys)
+            }
+            className="flex-1 bg-transparent border-none outline-none p-3 pb-1 text-xs resize-none min-h-12.5 disabled:opacity-50"
+            rows={2}
+          />
+          <div className="px-3 pb-1.5 flex justify-end">
+            <span
+              className={cn(
+                "text-[10px] font-bold font-mono",
+                message.length >= MAX_CHAT_CHARS
+                  ? "text-destructive"
+                  : "opacity-60",
+              )}
+            >
+              {message.length}/{MAX_CHAT_CHARS}
+            </span>
+          </div>
+        </div>
         <button
           type="submit"
           disabled={
             isSending ||
             !message.trim() ||
+            message.length > MAX_CHAT_CHARS ||
             (!hasPersonalKey && !canUseSystemKeys)
           }
-          className="border-t-3 sm:border-t-0 sm:border-l-3 border-double px-4 py-3 sm:py-0 text-xs font-bold  hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-card disabled:hover:text-foreground transition-colors cursor-pointer"
+          className="border-t-3 sm:border-t-0 sm:border-l-3 border-double px-4 py-3 sm:py-0 text-xs font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-card disabled:hover:text-foreground transition-colors cursor-pointer"
         >
           Send
         </button>
@@ -350,10 +354,8 @@ export default function ChatWithAI({
 
       {chatError && (
         <div className="border-t-3 border-double border-destructive bg-destructive/10 p-3 flex flex-col sm:flex-row gap-3 justify-between items-start sm:items-center">
-          <div className="text-destructive text-sm font-bold  flex flex-col gap-1">
-            <span className="animate-pulse">
-              An Error occurred while sending :{" "}
-            </span>
+          <div className="text-destructive text-sm font-bold flex flex-col gap-1">
+            <span>Could not send message:</span>
             <span>{chatError}</span>
           </div>
 
@@ -366,7 +368,7 @@ export default function ChatWithAI({
               disabled={isSending}
               className="whitespace-nowrap border-3 border-double border-destructive text-destructive px-3 py-1 text-sm font-bold hover:bg-destructive hover:text-destructive-foreground transition-colors disabled:opacity-50 cursor-pointer"
             >
-              Retry last message
+              Retry
             </button>
           )}
         </div>

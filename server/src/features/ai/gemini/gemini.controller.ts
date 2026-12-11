@@ -1,21 +1,25 @@
 //src/features/ai/gemini/gemini.controller.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { json } from "node:stream/consumers";
+import { inspect } from "node:util";
 import jwt from "jsonwebtoken";
-import { geminiService } from "./gemini.service.js";
+import {
+  geminiService,
+  abortGeminiScan,
+  getActiveGeminiScanCounts,
+} from "./gemini.service.js";
+import { getActiveClaudeScanCounts } from "../claude/claude.service.js";
 import type { GeminiModelId, ScanRequestDTO } from "./gemini.types.js";
 import type { JWTPayload } from "../../auth/auth.types.js";
 import { pool } from "../../../db/psql.js";
 import { DEFAULT_GEMINI_MODEL, VALID_GEMINI_MODELS } from "./gemini.config.js";
-
-const ACCESS_TOKEN_SECRET = process.env["ACCESS_TOKEN_SECRET"];
-
-if (!ACCESS_TOKEN_SECRET) {
-  process.stderr.write(
-    "FATAL RUNTIME CONFIG ERROR: Environment keys unassigned for Gemini.\n",
-  );
-  process.exit(1);
-}
+import { redisClient } from "../../../db/redis.js";
+import {
+  ACCESS_TOKEN_SECRET,
+  SCAN_LIMIT_PER_USER_PER_DAY,
+  MAX_CONCURRENT_SCANS_PER_USER,
+  MAX_GLOBAL_CONCURRENT_SCANS,
+  TEST_CONNECTION_LIMIT_PER_USER_PER_HOUR,
+} from "../../../config/env.js";
 
 export const geminiController = {
   async scanUrl(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -37,13 +41,12 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(
@@ -54,11 +57,58 @@ export const geminiController = {
 
     let body: ScanRequestDTO;
     try {
-      body = (await json(req)) as ScanRequestDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in gemini scanUrl: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as ScanRequestDTO;
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JSON Body: ${err.message}\nStack: ${err.stack}\n`,
+        `[HTTP_REJECT] Body Read / Invalid JSON Body: ${inspect(err, { depth: null })}\n`,
       );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.end(JSON.stringify({ error: "Invalid JSON body payload." }));
       return;
@@ -86,7 +136,7 @@ export const geminiController = {
       }
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Malformed URL: ${err.message}\nStack: ${err.stack}\n`,
+        `[HTTP_REJECT] Malformed URL ${JSON.stringify(body.targetUrl)}: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 400;
       res.end(
@@ -99,13 +149,13 @@ export const geminiController = {
 
     try {
       const keyCheckSql = `
-        SELECT 
+        SELECT
           u.role,
           u.gemini_api_key,
           u.has_system_ai_access,
           u.prefer_system_ai_key,
           (SELECT allow_global_gemini FROM system_settings WHERE id = 1) AS allow_global_gemini
-        FROM users u 
+        FROM users u
         WHERE u.id = $1
       `;
       const keyRes = await pool.query(keyCheckSql, [decoded.id]);
@@ -159,16 +209,126 @@ export const geminiController = {
       }
     } catch (dbErr: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed to check user API key status: ${dbErr.message}\nStack: ${dbErr.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(dbErr, Object.getOwnPropertyNames(dbErr), 2)}\n`,
+        `[HTTP_CRASH] Failed to check user API key status: ${inspect(dbErr, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
         JSON.stringify({ error: "Database error during key validation." }),
       );
       return;
+    }
+
+    const geminiActiveCounts = getActiveGeminiScanCounts(decoded.id);
+    const claudeActiveCounts = getActiveClaudeScanCounts(decoded.id);
+    const combinedUserActive =
+      geminiActiveCounts.userActive + claudeActiveCounts.userActive;
+    const combinedGlobalActive =
+      geminiActiveCounts.globalActive + claudeActiveCounts.globalActive;
+
+    if (combinedUserActive >= MAX_CONCURRENT_SCANS_PER_USER) {
+      process.stderr.write(
+        `[HTTP_SHIELD] Rejected user ${decoded.id}: already has ${combinedUserActive} combined in-process scans running (max ${MAX_CONCURRENT_SCANS_PER_USER}).\n`,
+      );
+      res.statusCode = 429;
+      res.end(
+        JSON.stringify({
+          error: `You already have ${combinedUserActive} scan(s) in progress. Wait for one to finish before starting another.`,
+        }),
+      );
+      return;
+    }
+
+    if (combinedGlobalActive >= MAX_GLOBAL_CONCURRENT_SCANS) {
+      process.stderr.write(
+        `[HTTP_SHIELD] Rejected user ${decoded.id}: server already running ${combinedGlobalActive} combined in-process scans (max ${MAX_GLOBAL_CONCURRENT_SCANS}).\n`,
+      );
+      res.statusCode = 503;
+      res.end(
+        JSON.stringify({
+          error:
+            "The scan engine is at capacity. Please try again in a few minutes.",
+        }),
+      );
+      return;
+    }
+
+    try {
+      const concurrentUserScansSql = `SELECT COUNT(*) FROM scan_reports WHERE scanned_by = $1 AND status IN ('pending', 'processing');`;
+      const concurrentUserScansRes = await pool.query(concurrentUserScansSql, [
+        decoded.id,
+      ]);
+      const concurrentUserScansCount = parseInt(
+        concurrentUserScansRes.rows[0].count,
+        10,
+      );
+
+      if (concurrentUserScansCount >= MAX_CONCURRENT_SCANS_PER_USER) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: already has ${concurrentUserScansCount} scans running (max ${MAX_CONCURRENT_SCANS_PER_USER}).\n`,
+        );
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            error: `You already have ${concurrentUserScansCount} scan(s) in progress. Wait for one to finish before starting another.`,
+          }),
+        );
+        return;
+      }
+
+      const concurrentGlobalScansSql = `SELECT COUNT(*) FROM scan_reports WHERE status IN ('pending', 'processing');`;
+      const concurrentGlobalScansRes = await pool.query(
+        concurrentGlobalScansSql,
+      );
+      const concurrentGlobalScansCount = parseInt(
+        concurrentGlobalScansRes.rows[0].count,
+        10,
+      );
+
+      if (concurrentGlobalScansCount >= MAX_GLOBAL_CONCURRENT_SCANS) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: server already running ${concurrentGlobalScansCount} scans (max ${MAX_GLOBAL_CONCURRENT_SCANS}).\n`,
+        );
+        res.statusCode = 503;
+        res.end(
+          JSON.stringify({
+            error:
+              "The scan engine is at capacity. Please try again in a few minutes.",
+          }),
+        );
+        return;
+      }
+    } catch (concurrencyErr: any) {
+      process.stderr.write(
+        `[HTTP_CRASH] Failed to check scan concurrency limits: ${inspect(concurrencyErr, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.end(
+        JSON.stringify({ error: "Database error during scan limit check." }),
+      );
+      return;
+    }
+
+    try {
+      const dailyScanKey = `ratelimit:scan:user:${decoded.id}`;
+      await redisClient.set(dailyScanKey, 0, { nx: true, ex: 86400 });
+      const dailyScanCount = await redisClient.incr(dailyScanKey);
+
+      if (dailyScanCount > SCAN_LIMIT_PER_USER_PER_DAY) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: exceeded ${SCAN_LIMIT_PER_USER_PER_DAY} scans/day limit.\n`,
+        );
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            error: `You have started too many scans today. Limit is ${SCAN_LIMIT_PER_USER_PER_DAY} per day. Try again tomorrow.`,
+          }),
+        );
+        return;
+      }
+    } catch (rateLimitErr: any) {
+      process.stderr.write(
+        `[HTTP_RATE_LIMIT_WARN] Scan rate limiter failed, allowing request through: ${inspect(rateLimitErr, { depth: null })}\n`,
+      );
     }
 
     let resolvedModel: GeminiModelId = DEFAULT_GEMINI_MODEL;
@@ -202,18 +362,12 @@ export const geminiController = {
         )
         .catch((workerErr: any) => {
           process.stderr.write(
-            `[FATAL_WORKER_ESCAPE] URL Worker failed to contain error: ${workerErr.message}\nStack: ${workerErr.stack}\n`,
-          );
-          process.stderr.write(
-            `[RAW_ERROR_DUMP] ${JSON.stringify(workerErr, Object.getOwnPropertyNames(workerErr), 2)}\n`,
+            `[FATAL_WORKER_ESCAPE] URL Worker failed to contain error: ${inspect(workerErr, { depth: null })}\n`,
           );
         });
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed to initialize DB report: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_CRASH] Failed to initialize DB report: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
@@ -243,13 +397,12 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(
@@ -260,11 +413,58 @@ export const geminiController = {
 
     let body: ScanRequestDTO;
     try {
-      body = (await json(req)) as ScanRequestDTO;
+      const rawBody = await new Promise<string>((resolve, reject) => {
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        const maxBytes = 1024 * 1024;
+        req.on("data", (chunk: Buffer | string) => {
+          let buf: Buffer;
+          try {
+            buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          } catch (bufErr) {
+            process.stderr.write(
+              `[HTTP_REJECT] Failed converting a request body chunk to a Buffer in gemini scanRepo: ${inspect(bufErr, { depth: null })}\n`,
+            );
+            req.destroy(
+              bufErr instanceof Error ? bufErr : new Error(String(bufErr)),
+            );
+            return;
+          }
+          totalBytes += buf.length;
+          if (totalBytes > maxBytes) {
+            req.destroy(new Error("PAYLOAD_TOO_LARGE"));
+            return;
+          }
+          chunks.push(buf);
+        });
+        req.on("end", () => {
+          resolve(Buffer.concat(chunks).toString("utf8"));
+        });
+        req.on("error", (streamErr) => {
+          reject(streamErr);
+        });
+        req.on("close", () => {
+          if (!req.readableEnded) {
+            reject(new Error("REQUEST_STREAM_CLOSED_EARLY"));
+          }
+        });
+        req.resume();
+      });
+      body = JSON.parse(rawBody) as ScanRequestDTO;
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JSON Body: ${err.message}\nStack: ${err.stack}\n`,
+        `[HTTP_REJECT] Body Read / Invalid JSON Body: ${inspect(err, { depth: null })}\n`,
       );
+      if (res.headersSent) return;
+      if ((err as Error)?.message === "PAYLOAD_TOO_LARGE") {
+        res.statusCode = 413;
+        res.end(
+          JSON.stringify({
+            error: "Payload too large. Max 1MB allowed for JSON.",
+          }),
+        );
+        return;
+      }
       res.statusCode = 400;
       res.end(JSON.stringify({ error: "Invalid JSON body payload." }));
       return;
@@ -284,14 +484,6 @@ export const geminiController = {
       body.targetUrl = `https://${body.targetUrl.trim()}`;
     }
 
-    if (!body.targetUrl.toLowerCase().includes("github.com/")) {
-      res.statusCode = 400;
-      res.end(
-        JSON.stringify({ error: "Must be a valid GitHub repository URL." }),
-      );
-      return;
-    }
-
     try {
       const parsedUrl = new URL(body.targetUrl);
       if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
@@ -303,9 +495,18 @@ export const geminiController = {
         );
         return;
       }
+
+      const hostLower = parsedUrl.hostname.toLowerCase();
+      if (hostLower !== "github.com" && hostLower !== "www.github.com") {
+        res.statusCode = 400;
+        res.end(
+          JSON.stringify({ error: "Must be a valid GitHub repository URL." }),
+        );
+        return;
+      }
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Malformed URL: ${err.message}\nStack: ${err.stack}\n`,
+        `[HTTP_REJECT] Malformed URL ${JSON.stringify(body.targetUrl)}: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 400;
       res.end(
@@ -318,13 +519,13 @@ export const geminiController = {
 
     try {
       const keyCheckSql = `
-        SELECT 
+        SELECT
           u.role,
           u.gemini_api_key,
           u.has_system_ai_access,
           u.prefer_system_ai_key,
           (SELECT allow_global_gemini FROM system_settings WHERE id = 1) AS allow_global_gemini
-        FROM users u 
+        FROM users u
         WHERE u.id = $1
       `;
       const keyRes = await pool.query(keyCheckSql, [decoded.id]);
@@ -378,10 +579,7 @@ export const geminiController = {
       }
     } catch (dbErr: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed to check user API key status: ${dbErr.message}\nStack: ${dbErr.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(dbErr, Object.getOwnPropertyNames(dbErr), 2)}\n`,
+        `[HTTP_CRASH] Failed to check user API key status: ${inspect(dbErr, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
@@ -390,10 +588,124 @@ export const geminiController = {
       return;
     }
 
+    const geminiActiveCounts = getActiveGeminiScanCounts(decoded.id);
+    const claudeActiveCounts = getActiveClaudeScanCounts(decoded.id);
+    const combinedUserActive =
+      geminiActiveCounts.userActive + claudeActiveCounts.userActive;
+    const combinedGlobalActive =
+      geminiActiveCounts.globalActive + claudeActiveCounts.globalActive;
+
+    if (combinedUserActive >= MAX_CONCURRENT_SCANS_PER_USER) {
+      process.stderr.write(
+        `[HTTP_SHIELD] Rejected user ${decoded.id}: already has ${combinedUserActive} combined in-process scans running (max ${MAX_CONCURRENT_SCANS_PER_USER}).\n`,
+      );
+      res.statusCode = 429;
+      res.end(
+        JSON.stringify({
+          error: `You already have ${combinedUserActive} scan(s) in progress. Wait for one to finish before starting another.`,
+        }),
+      );
+      return;
+    }
+
+    if (combinedGlobalActive >= MAX_GLOBAL_CONCURRENT_SCANS) {
+      process.stderr.write(
+        `[HTTP_SHIELD] Rejected user ${decoded.id}: server already running ${combinedGlobalActive} combined in-process scans (max ${MAX_GLOBAL_CONCURRENT_SCANS}).\n`,
+      );
+      res.statusCode = 503;
+      res.end(
+        JSON.stringify({
+          error:
+            "The scan engine is at capacity. Please try again in a few minutes.",
+        }),
+      );
+      return;
+    }
+
+    try {
+      const concurrentUserScansSql = `SELECT COUNT(*) FROM scan_reports WHERE scanned_by = $1 AND status IN ('pending', 'processing');`;
+      const concurrentUserScansRes = await pool.query(concurrentUserScansSql, [
+        decoded.id,
+      ]);
+      const concurrentUserScansCount = parseInt(
+        concurrentUserScansRes.rows[0].count,
+        10,
+      );
+
+      if (concurrentUserScansCount >= MAX_CONCURRENT_SCANS_PER_USER) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: already has ${concurrentUserScansCount} scans running (max ${MAX_CONCURRENT_SCANS_PER_USER}).\n`,
+        );
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            error: `You already have ${concurrentUserScansCount} scan(s) in progress. Wait for one to finish before starting another.`,
+          }),
+        );
+        return;
+      }
+
+      const concurrentGlobalScansSql = `SELECT COUNT(*) FROM scan_reports WHERE status IN ('pending', 'processing');`;
+      const concurrentGlobalScansRes = await pool.query(
+        concurrentGlobalScansSql,
+      );
+      const concurrentGlobalScansCount = parseInt(
+        concurrentGlobalScansRes.rows[0].count,
+        10,
+      );
+
+      if (concurrentGlobalScansCount >= MAX_GLOBAL_CONCURRENT_SCANS) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: server already running ${concurrentGlobalScansCount} scans (max ${MAX_GLOBAL_CONCURRENT_SCANS}).\n`,
+        );
+        res.statusCode = 503;
+        res.end(
+          JSON.stringify({
+            error:
+              "The scan engine is at capacity. Please try again in a few minutes.",
+          }),
+        );
+        return;
+      }
+    } catch (concurrencyErr: any) {
+      process.stderr.write(
+        `[HTTP_CRASH] Failed to check scan concurrency limits: ${inspect(concurrencyErr, { depth: null })}\n`,
+      );
+      res.statusCode = 500;
+      res.end(
+        JSON.stringify({ error: "Database error during scan limit check." }),
+      );
+      return;
+    }
+
+    try {
+      const dailyScanKey = `ratelimit:scan:user:${decoded.id}`;
+      await redisClient.set(dailyScanKey, 0, { nx: true, ex: 86400 });
+      const dailyScanCount = await redisClient.incr(dailyScanKey);
+
+      if (dailyScanCount > SCAN_LIMIT_PER_USER_PER_DAY) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: exceeded ${SCAN_LIMIT_PER_USER_PER_DAY} scans/day limit.\n`,
+        );
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            error: `You have started too many scans today. Limit is ${SCAN_LIMIT_PER_USER_PER_DAY} per day. Try again tomorrow.`,
+          }),
+        );
+        return;
+      }
+    } catch (rateLimitErr: any) {
+      process.stderr.write(
+        `[HTTP_RATE_LIMIT_WARN] Scan rate limiter failed, allowing request through: ${inspect(rateLimitErr, { depth: null })}\n`,
+      );
+    }
+
     let resolvedModel: GeminiModelId = DEFAULT_GEMINI_MODEL;
     if (body.model && VALID_GEMINI_MODELS.includes(body.model as any)) {
       resolvedModel = body.model;
     }
+
     try {
       const report = await geminiService.initializeReport(
         body.targetUrl,
@@ -420,18 +732,12 @@ export const geminiController = {
         )
         .catch((workerErr: any) => {
           process.stderr.write(
-            `[FATAL_WORKER_ESCAPE] Git Worker failed to contain error: ${workerErr.message}\nStack: ${workerErr.stack}\n`,
-          );
-          process.stderr.write(
-            `[RAW_ERROR_DUMP] ${JSON.stringify(workerErr, Object.getOwnPropertyNames(workerErr), 2)}\n`,
+            `[FATAL_WORKER_ESCAPE] Git Worker failed to contain error: ${inspect(workerErr, { depth: null })}\n`,
           );
         });
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed to initialize DB report: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_CRASH] Failed to initialize DB report: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
@@ -445,17 +751,28 @@ export const geminiController = {
   async getHistory(req: IncomingMessage, res: ServerResponse): Promise<void> {
     res.setHeader("Content-Type", "application/json");
 
-    const parsedUrl = new URL(
-      req.url || "",
-      `http://${req.headers.host || "localhost"}`,
-    );
-    const page = parseInt(parsedUrl.searchParams.get("page") || "1", 10);
-    const limit = parseInt(parsedUrl.searchParams.get("limit") || "10", 10);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(
+        req.url || "",
+        `http://${req.headers.host || "localhost"}`,
+      );
+    } catch (urlErr) {
+      process.stderr.write(
+        `[GEMINI_URL_PARSE] Failed to parse the request URL ${JSON.stringify(req.url)} in getHistory: ${inspect(urlErr, { depth: null })}\n`,
+      );
+      throw urlErr;
+    }
+    const rawPage = parseInt(parsedUrl.searchParams.get("page") || "1", 10);
+    const page = Number.isNaN(rawPage) || rawPage < 1 ? 1 : rawPage;
+    const rawLimit = parseInt(parsedUrl.searchParams.get("limit") || "10", 10);
+    const limit =
+      Number.isNaN(rawLimit) || rawLimit < 1 ? 10 : Math.min(rawLimit, 50);
     const type = parsedUrl.searchParams.get("type") || "all";
     const timeframe = parsedUrl.searchParams.get("timeframe") || "all";
 
     process.stdout.write(
-      `\n[HTTP] GET ${req.url} initialized (Page: ${page}, Type: ${type}, Time: ${timeframe})\n`,
+      `\n[HTTP] GET ${JSON.stringify(req.url)} initialized (Page: ${page}, Type: ${JSON.stringify(type)}, Time: ${JSON.stringify(timeframe)})\n`,
     );
 
     const authHeader = req.headers.authorization;
@@ -470,13 +787,12 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(JSON.stringify({ error: "Unauthorized token." }));
@@ -501,10 +817,7 @@ export const geminiController = {
       );
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed fetching history: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_CRASH] Failed fetching history: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
@@ -520,15 +833,26 @@ export const geminiController = {
   ): Promise<void> {
     res.setHeader("Content-Type", "application/json");
 
-    const parsedUrl = new URL(
-      req.url || "",
-      `http://${req.headers.host || "localhost"}`,
-    );
-    const page = parseInt(parsedUrl.searchParams.get("page") || "1", 10);
-    const limit = parseInt(parsedUrl.searchParams.get("limit") || "10", 10);
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(
+        req.url || "",
+        `http://${req.headers.host || "localhost"}`,
+      );
+    } catch (urlErr) {
+      process.stderr.write(
+        `[GEMINI_URL_PARSE] Failed to parse the request URL ${JSON.stringify(req.url)} in getReport: ${inspect(urlErr, { depth: null })}\n`,
+      );
+      throw urlErr;
+    }
+    const rawPage = parseInt(parsedUrl.searchParams.get("page") || "1", 10);
+    const page = Number.isNaN(rawPage) || rawPage < 1 ? 1 : rawPage;
+    const rawLimit = parseInt(parsedUrl.searchParams.get("limit") || "10", 10);
+    const limit =
+      Number.isNaN(rawLimit) || rawLimit < 1 ? 10 : Math.min(rawLimit, 50);
 
     process.stdout.write(
-      `\n[HTTP] GET ${req.url} initialized (Report: ${reportId}, Page: ${page})\n`,
+      `\n[HTTP] GET ${JSON.stringify(req.url)} initialized (Report: ${JSON.stringify(reportId)}, Page: ${page})\n`,
     );
 
     const authHeader = req.headers.authorization;
@@ -543,13 +867,12 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(JSON.stringify({ error: "Unauthorized token." }));
@@ -577,10 +900,7 @@ export const geminiController = {
       );
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed fetching report details: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_CRASH] Failed fetching report details: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(
@@ -609,17 +929,40 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(JSON.stringify({ error: "Unauthorized token." }));
       return;
+    }
+
+    try {
+      const testConnectionKey = `ratelimit:test-connection:user:${decoded.id}`;
+      await redisClient.set(testConnectionKey, 0, { nx: true, ex: 3600 });
+      const testConnectionCount = await redisClient.incr(testConnectionKey);
+
+      if (testConnectionCount > TEST_CONNECTION_LIMIT_PER_USER_PER_HOUR) {
+        process.stderr.write(
+          `[HTTP_SHIELD] Rejected user ${decoded.id}: exceeded ${TEST_CONNECTION_LIMIT_PER_USER_PER_HOUR} connection tests/hour limit.\n`,
+        );
+        res.statusCode = 429;
+        res.end(
+          JSON.stringify({
+            success: false,
+            error: `Too many connection tests. Limit is ${TEST_CONNECTION_LIMIT_PER_USER_PER_HOUR} per hour.`,
+          }),
+        );
+        return;
+      }
+    } catch (rateLimitErr: any) {
+      process.stderr.write(
+        `[HTTP_RATE_LIMIT_WARN] Test-connection rate limiter failed, allowing request through: ${inspect(rateLimitErr, { depth: null })}\n`,
+      );
     }
 
     try {
@@ -628,17 +971,49 @@ export const geminiController = {
       res.end(JSON.stringify(telemetryData));
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Connection test failed: ${err.message}\nStack: ${err.stack}\n`,
+        `[HTTP_REJECT] Connection test failed: ${inspect(err, { depth: null })}\n`,
       );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
-      );
+
+      let providerReason = "";
+      try {
+        if (typeof err?.status === "number") {
+          try {
+            const parsedProviderError = JSON.parse(String(err?.message ?? ""));
+            if (
+              typeof parsedProviderError?.error?.message === "string" &&
+              parsedProviderError.error.message !== ""
+            ) {
+              providerReason = parsedProviderError.error.message;
+            } else {
+              providerReason = String(err?.message ?? "");
+            }
+          } catch (reasonParseErr) {
+            process.stderr.write(
+              `[GEMINI_TEST_REASON_PARSE] Could not parse the Gemini error message as JSON, using the raw message text as the provider reason: ${inspect(reasonParseErr, { depth: null })}\n`,
+            );
+            providerReason = String(err?.message ?? "");
+          }
+        }
+      } catch (reasonErr) {
+        process.stderr.write(
+          `[GEMINI_TEST_REASON_ERR] Could not read the provider reason from the connection test error, continuing without it: ${inspect(reasonErr, { depth: null })}\n`,
+        );
+        providerReason = "";
+      }
+      providerReason = providerReason.trim().substring(0, 300);
+
+      const connectionFailureDetails =
+        providerReason !== ""
+          ? "Could not verify the AI connection. The AI provider said: " +
+            providerReason
+          : "Could not verify the AI connection. Check that your API key is valid, or contact an administrator if you are relying on the system key.";
+
       res.statusCode = 400;
       res.end(
         JSON.stringify({
           success: false,
           error: "Connection failed.",
-          details: err.message,
+          details: connectionFailureDetails,
         }),
       );
     }
@@ -651,7 +1026,7 @@ export const geminiController = {
   ): Promise<void> {
     res.setHeader("Content-Type", "application/json");
     process.stdout.write(
-      `\n[HTTP] POST /api/v1/ai/gemini/report/${reportId}/cancel initialized\n`,
+      `\n[HTTP] POST /api/v1/ai/gemini/report/${JSON.stringify(reportId)}/cancel initialized\n`,
     );
 
     const authHeader = req.headers.authorization;
@@ -667,13 +1042,12 @@ export const geminiController = {
       decoded = jwt.verify(
         authHeader.split(" ")[1] as string,
         ACCESS_TOKEN_SECRET as string,
+        { algorithms: ["HS256"] },
       ) as JWTPayload;
+      if (decoded.token_use !== "access") throw new Error("Invalid token type");
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_REJECT] Invalid JWT: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_REJECT] Invalid JWT: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 401;
       res.end(
@@ -684,38 +1058,37 @@ export const geminiController = {
 
     try {
       const updateSql = `
-        UPDATE scan_reports 
-        SET status = 'cancelled', status_message = 'Scan aborted by user.', updated_at = CURRENT_TIMESTAMP 
-        WHERE id = $1 AND scanned_by = $2
+        UPDATE scan_reports
+        SET status = 'cancelled', status_message = 'Scan aborted by user.', updated_at = CURRENT_TIMESTAMP
+        WHERE id = $1 AND scanned_by = $2 AND status IN ('pending', 'processing')
         RETURNING id;
       `;
       const updateRes = await pool.query(updateSql, [reportId, decoded.id]);
 
       if (updateRes.rows.length === 0) {
         process.stderr.write(
-          `[HTTP_SHIELD] Cancel rejected: Report ${reportId} not found or not owned by user ${decoded.id}.\n`,
+          `[HTTP_SHIELD] Cancel rejected: Report ${JSON.stringify(reportId)} not found, not owned by user ${decoded.id}, or already finished (not pending/processing).\n`,
         );
-        res.statusCode = 404;
+        res.statusCode = 409;
         res.end(
           JSON.stringify({
             error:
-              "Report not found or you do not have permission to cancel it.",
+              "Report not found, not yours, or it already finished and can no longer be cancelled.",
           }),
         );
         return;
       }
 
+      abortGeminiScan(reportId);
+
       process.stdout.write(
-        `[HTTP_SUCCESS] Report ${reportId} cancelled by user ${decoded.id}.\n`,
+        `[HTTP_SUCCESS] Report ${JSON.stringify(reportId)} cancelled by user ${decoded.id}.\n`,
       );
       res.statusCode = 200;
       res.end(JSON.stringify({ message: "Scan cancelled successfully." }));
     } catch (err: any) {
       process.stderr.write(
-        `[HTTP_CRASH] Failed to cancel report in database: ${err.message}\nStack: ${err.stack}\n`,
-      );
-      process.stderr.write(
-        `[RAW_ERROR_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HTTP_CRASH] Failed to cancel report in database: ${inspect(err, { depth: null })}\n`,
       );
       res.statusCode = 500;
       res.end(

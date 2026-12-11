@@ -2,7 +2,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
-import { ShieldAlert, Unlock, Loader2, RefreshCw } from "lucide-react";
+import { Unlock, Loader2, RefreshCw } from "lucide-react";
 import CornerFlourish from "@/components/shared/CornerFlourish";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -53,8 +53,8 @@ export default function SecurityBans({ showToast }: Props) {
     try {
       await liftBan(key).unwrap();
       showToast("Security ban successfully lifted.", "success");
-    } catch {
-      showToast("Failed to lift ban.", "error");
+    } catch (err: any) {
+      showToast(err?.data?.error || "Failed to lift ban.", "error");
     } finally {
       setLiftingKey(null);
     }
@@ -139,7 +139,9 @@ export default function SecurityBans({ showToast }: Props) {
                           "px-2 py-0.5 border-2 border-double",
                           ban.type === "IP"
                             ? "border-primary text-primary"
-                            : "border-destructive text-destructive",
+                            : ban.type === "PAIR"
+                              ? "border-amber-500 text-amber-500"
+                              : "border-destructive text-destructive",
                         )}
                       >
                         {ban.type}

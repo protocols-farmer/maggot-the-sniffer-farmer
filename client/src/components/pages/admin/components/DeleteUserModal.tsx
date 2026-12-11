@@ -25,8 +25,8 @@ export default function DeleteUserModal({
       await deleteUser(targetUser.id).unwrap();
       showToast("User deleted successfully.", "success");
       onClose();
-    } catch (err) {
-      showToast("Deletion failed.", "error");
+    } catch (err: any) {
+      showToast(err?.data?.error || "Deletion failed.", "error");
     }
   };
 

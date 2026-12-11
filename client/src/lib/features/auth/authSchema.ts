@@ -1,17 +1,22 @@
 //src/lib/features/auth/authSchema.ts
 import { z } from "zod";
 
-const imageExtensions = /\.(jpeg|jpg|gif|png|webp|avif|svg)(\?.*)?(#.*)?$/i;
+const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,20}$/;
+const imageExtensions = /\.(jpeg|jpg|gif|png|webp)$/i;
 
 export const loginSchema = z.object({
   username: z
     .string()
     .trim()
     .min(3, "Username must be at least 3 characters.")
-    .max(20, "Username cannot exceed 20 characters."),
+    .max(20, "Username cannot exceed 20 characters.")
+    .regex(
+      USERNAME_REGEX,
+      "Username can only contain letters, numbers, and underscores.",
+    ),
   password: z
     .string()
-    .min(6, "Password must be at least 6 characters.")
+    .min(8, "Password must be at least 8 characters.")
     .max(50, "Password cannot exceed 50 characters."),
 });
 
@@ -21,10 +26,14 @@ export const signupSchema = z
       .string()
       .trim()
       .min(3, "Username must be at least 3 characters.")
-      .max(20, "Username cannot exceed 20 characters."),
+      .max(20, "Username cannot exceed 20 characters.")
+      .regex(
+        USERNAME_REGEX,
+        "Username can only contain letters, numbers, and underscores.",
+      ),
     password: z
       .string()
-      .min(6, "Password must be at least 6 characters.")
+      .min(8, "Password must be at least 8 characters.")
       .max(50, "Password cannot exceed 50 characters."),
     confirmPassword: z.string().min(1, "Please confirm your password."),
   })
@@ -39,13 +48,16 @@ export const updateSchema = z.object({
     .trim()
     .min(3, "Username must be at least 3 characters.")
     .max(20, "Username cannot exceed 20 characters.")
+    .regex(
+      USERNAME_REGEX,
+      "Username can only contain letters, numbers, and underscores.",
+    )
     .optional(),
 
   profileTitle: z
     .string()
     .max(100, "Profile title cannot exceed 100 characters.")
     .optional()
-
     .transform((val) => (!val || val.trim() === "" ? "Member" : val.trim())),
 
   avatarUrl: z
@@ -57,15 +69,19 @@ export const updateSchema = z.object({
     .refine(
       (val) => {
         if (!val) return true;
-
-        const isValidUrl = z.string().url().safeParse(val).success;
-        const isImageUrl = imageExtensions.test(val);
-
-        return isValidUrl && isImageUrl;
+        try {
+          const parsed = new URL(val);
+          return (
+            parsed.protocol === "https:" &&
+            imageExtensions.test(parsed.pathname)
+          );
+        } catch {
+          return false;
+        }
       },
       {
         message:
-          "Please enter a valid image URL ending in .jpg, .png, .gif, .avif, .svg, etc.",
+          "Please enter a valid HTTPS image URL ending in .jpg, .jpeg, .png, .gif, or .webp.",
       },
     ),
 
@@ -79,7 +95,7 @@ export const changePasswordSchema = z
     currentPassword: z.string().min(1, "Current password is required."),
     newPassword: z
       .string()
-      .min(6, "New password must be at least 6 characters.")
+      .min(8, "New password must be at least 8 characters.")
       .max(50, "New password cannot exceed 50 characters."),
     confirmPassword: z.string().min(1, "Please confirm your new password."),
   })

@@ -1,4 +1,5 @@
 //src/workers/tokenCleanup.ts
+import { inspect } from "node:util";
 import { authService } from "../features/auth/auth.service.js";
 import { redisClient } from "../db/redis.js";
 
@@ -25,7 +26,7 @@ export const startTokenCleanupWorker = () => {
       } catch (redisErr) {
         consecutiveFailures++;
         process.stderr.write(
-          `[CRON_REDIS_DOWN] Token cleanup: Redis lock acquisition failed (consecutive failures=${consecutiveFailures}). Cycle skipped. err=${(redisErr as Error).message}\nStack: ${(redisErr as Error).stack}\n`,
+          `[CRON_REDIS_DOWN] Token cleanup: Redis lock acquisition failed (consecutive failures=${consecutiveFailures}). Cycle skipped. err=${inspect(redisErr, { depth: null })}\n`,
         );
         if (consecutiveFailures >= 5) {
           process.stderr.write(
@@ -46,7 +47,7 @@ export const startTokenCleanupWorker = () => {
       } catch (dbErr) {
         consecutiveFailures++;
         process.stderr.write(
-          `[CRON_DB_FAIL] Token cleanup: DB query failed (consecutive failures=${consecutiveFailures}). code=${(dbErr as any)?.code || "n/a"} err=${(dbErr as Error).message}\nStack: ${(dbErr as Error).stack}\n`,
+          `[CRON_DB_FAIL] Token cleanup: DB query failed (consecutive failures=${consecutiveFailures}). code=${(dbErr as any)?.code || "n/a"} err=${inspect(dbErr, { depth: null })}\n`,
         );
         if (consecutiveFailures >= 5) {
           process.stderr.write(

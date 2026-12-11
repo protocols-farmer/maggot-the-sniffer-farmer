@@ -75,8 +75,11 @@ export default function MaintenanceProtocol({ showToast }: Props) {
         allow_global_claude: isClaudeGlobal,
       }).unwrap();
       showToast("System protocols updated successfully.", "success");
-    } catch {
-      showToast("Failed to update system protocols.", "error");
+    } catch (err: any) {
+      showToast(
+        err?.data?.error || "Failed to update system protocols.",
+        "error",
+      );
     }
   };
 

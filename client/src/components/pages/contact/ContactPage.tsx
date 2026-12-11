@@ -1,4 +1,4 @@
-//src/components/pages/contact/Contact.tsx
+//src/components/pages/contact/ContactPage.tsx
 "use client";
 
 import CornerFlourish from "@/components/shared/CornerFlourish";
@@ -101,7 +101,7 @@ export default function ContactPage() {
           Contact Me
         </h1>
         <div className="border-l-3 border-double pl-3">
-          <p className=" font-bold">
+          <p className="font-bold">
             No contact forms. No automated replies. Just reach out directly.
           </p>
         </div>
@@ -123,10 +123,10 @@ export default function ContactPage() {
 
               <div className="flex flex-col gap-1">
                 <div className="flex items-center gap-1 flex-wrap">
-                  <h3 className="font-bold text-primary text-sm ">
+                  <h3 className="font-bold text-primary text-sm">
                     {link.label} :
                   </h3>
-                  <span className=" font-bold border-3 border-double bg-card text-sm">
+                  <span className="font-bold border-3 border-double bg-card px-1.5 py-0.5 text-sm">
                     {link.value}
                   </span>
                 </div>
@@ -142,9 +142,7 @@ export default function ContactPage() {
                   onClick={() => handleCopy(link.value, index)}
                 >
                   {copiedIndex === index ? (
-                    <>
-                      <span className="text-primary">Copied</span>
-                    </>
+                    <span className="text-primary">Copied</span>
                   ) : (
                     <>
                       <FaCopy className="h-3 w-3" />
@@ -175,26 +173,24 @@ export default function ContactPage() {
         <CornerFlourish className="-bottom-1 -right-1 rotate-180" />
 
         <div className="flex gap-1 items-center text-primary">
-          <h4 className="bg-primary  text-primary-foreground font-bold p-1 w-fit ">
+          <h4 className="bg-primary text-primary-foreground font-bold p-1 w-fit">
             What to Expect
           </h4>
         </div>
 
         <div className="border-l-3 border-double pl-3 flex flex-col gap-3">
           <div className="flex flex-col gap-1">
-            <span className="text-primary font-bold text-sm ">Discord</span>
+            <span className="text-primary font-bold text-sm">Discord</span>
             <p className="text-sm">
               Usually same day. I practically live there.
             </p>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-primary font-bold text-sm ">Email</span>
+            <span className="text-primary font-bold text-sm">Email</span>
             <p className="text-sm">24-48 hours. I check it twice daily.</p>
           </div>
           <div className="flex flex-col gap-1">
-            <span className="text-primary font-bold text-sm ">
-              Social Media
-            </span>
+            <span className="text-primary font-bold text-sm">Social Media</span>
             <p className="text-sm">
               Whenever I'm not coding. Don't expect instant replies.
             </p>
@@ -208,14 +204,14 @@ export default function ContactPage() {
           variant="outline"
           className="border-3 border-double rounded-none"
         >
-          <Link href="/posts">See posts</Link>
+          <Link href="/ai-lab">Open AI Lab</Link>
         </Button>
         <Button
           asChild
           variant="outline"
           className="border-3 border-double rounded-none"
         >
-          <Link href="/projects">See projects</Link>
+          <Link href="/about">About</Link>
         </Button>
       </div>
     </section>

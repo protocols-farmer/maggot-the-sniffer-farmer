@@ -52,28 +52,23 @@ export default function UserDirectory({ currentUserId, showToast }: Props) {
     try {
       await updateRole({ targetUserId: userId, newRole }).unwrap();
       showToast("Role updated successfully.", "success");
-    } catch (err) {
-      showToast("Role update failed.", "error");
+    } catch (err: any) {
+      showToast(err?.data?.error || "Role update failed.", "error");
     } finally {
       setUpdatingUserId(null);
     }
   };
 
-  const handleAiAccessChange = async (
-    userId: string,
-    hasAccess: boolean,
-    currentPreferSystem: boolean,
-  ) => {
+  const handleAiAccessChange = async (userId: string, hasAccess: boolean) => {
     setUpdatingAiUserId(userId);
     try {
       await updateAiAccess({
         targetUserId: userId,
         hasAccess,
-        preferSystemKey: hasAccess ? currentPreferSystem : false,
       }).unwrap();
       showToast("System AI Access updated successfully.", "success");
-    } catch (err) {
-      showToast("Failed to update AI Access.", "error");
+    } catch (err: any) {
+      showToast(err?.data?.error || "Failed to update AI Access.", "error");
     } finally {
       setUpdatingAiUserId(null);
     }
@@ -189,6 +184,10 @@ export default function UserDirectory({ currentUserId, showToast }: Props) {
                               <Loader2 className="h-4 w-4 animate-spin" />
                               <span>Updating...</span>
                             </div>
+                          ) : isSuperAdmin ? (
+                            <div className="w-32 h-8 border-3 border-double border-primary text-primary bg-background text-xs font-bold flex items-center px-3 opacity-60 cursor-not-allowed select-none">
+                              Super Admin
+                            </div>
                           ) : (
                             <Select
                               disabled={isActionsDisabled}
@@ -197,14 +196,7 @@ export default function UserDirectory({ currentUserId, showToast }: Props) {
                                 handleRoleChange(u.id, val as UserRole)
                               }
                             >
-                              <SelectTrigger
-                                className={cn(
-                                  "w-32 h-8 border-3 border-double rounded-none bg-background text-xs font-bold focus:ring-0 focus:ring-offset-0",
-                                  isSuperAdmin
-                                    ? "text-primary border-primary"
-                                    : "",
-                                )}
-                              >
+                              <SelectTrigger className="w-32 h-8 border-3 border-double rounded-none bg-background text-xs font-bold focus:ring-0 focus:ring-offset-0">
                                 <SelectValue placeholder="Select Role" />
                               </SelectTrigger>
                               <SelectContent className="border-3 border-double rounded-none bg-background text-xs font-bold">
@@ -219,12 +211,6 @@ export default function UserDirectory({ currentUserId, showToast }: Props) {
                                   className="focus:bg-primary focus:text-primary-foreground rounded-none"
                                 >
                                   Admin
-                                </SelectItem>
-                                <SelectItem
-                                  value="super_admin"
-                                  className="focus:bg-primary focus:text-primary-foreground rounded-none"
-                                >
-                                  Super Admin
                                 </SelectItem>
                               </SelectContent>
                             </Select>
@@ -244,11 +230,7 @@ export default function UserDirectory({ currentUserId, showToast }: Props) {
                               disabled={isActionsDisabled}
                               value={u.has_system_ai_access ? "true" : "false"}
                               onValueChange={(val) =>
-                                handleAiAccessChange(
-                                  u.id,
-                                  val === "true",
-                                  u.prefer_system_ai_key,
-                                )
+                                handleAiAccessChange(u.id, val === "true")
                               }
                             >
                               <SelectTrigger

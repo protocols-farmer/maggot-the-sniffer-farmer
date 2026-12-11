@@ -1,4 +1,4 @@
-//src/components/pages/aiLab/repoScanner.tsx
+//src/components/pages/aiLab/RepoScanner.tsx
 "use client";
 
 import { useState } from "react";
@@ -8,6 +8,7 @@ import Link from "next/link";
 import { RootState } from "@/lib/store";
 import { useScanRepoMutation } from "@/lib/features/ai/gemini/geminiApiSlice";
 import { useClaudeScanRepoMutation } from "@/lib/features/ai/claude/claudeApiSlice";
+import { useGetMaintenanceQuery } from "@/lib/features/admin/adminApiSlice";
 import { repoScanSchema } from "@/lib/features/ai/gemini/geminiSchema";
 import { claudeRepoScanSchema } from "@/lib/features/ai/claude/claudeSchema";
 import {
@@ -40,14 +41,21 @@ export default function RepoScanner() {
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
   const user = useSelector((state: RootState) => state.auth?.user);
+  const { data: maintData } = useGetMaintenanceQuery();
 
-  const keyStatus = getAiKeyStatus(user, selectedEngine);
+  const globalAllowed =
+    selectedEngine === "gemini"
+      ? maintData?.settings?.allow_global_gemini === true
+      : maintData?.settings?.allow_global_claude === true;
+
+  const keyStatus = getAiKeyStatus(user, selectedEngine, globalAllowed);
   const hasPersonalKey =
     selectedEngine === "gemini" ? !!user?.hasGeminiKey : !!user?.hasClaudeKey;
   const canUseSystemKeys =
     user?.has_system_ai_access === true ||
     user?.role === "admin" ||
-    user?.role === "super_admin";
+    user?.role === "super_admin" ||
+    globalAllowed;
 
   const [scanRepoGemini, { isLoading: isGeminiLoading }] =
     useScanRepoMutation();
@@ -106,12 +114,20 @@ export default function RepoScanner() {
         global =
           err?.data?.error ||
           "The server rejected the scan request as invalid.";
+      } else if (err?.status === 429) {
+        global =
+          err?.data?.error ||
+          "Scan limit reached. Wait for your active scan to finish or try again later.";
+      } else if (err?.status === 503) {
+        global =
+          err?.data?.error ||
+          "The scan engine is busy right now. Please try again in a few minutes.";
       } else if (typeof err?.status === "number" && err.status >= 500) {
         global =
           err?.data?.error ||
-          `Server error (${err.status}). The scan engine may be down — try again in a minute.`;
+          `Server error (${err.status}). Please try again in a minute.`;
       } else {
-        global = err?.data?.error || "Scan dispatch failed.";
+        global = err?.data?.error || "Failed to start scan.";
       }
       setFormErrors({ global });
     }
@@ -124,12 +140,11 @@ export default function RepoScanner() {
     >
       <div className="max-w-4xl mx-auto space-y-6">
         <Button
+          asChild
           variant="outline"
-          className=" rounded-none border-3 border-double "
+          className="rounded-none border-3 border-double"
         >
-          <Link href="/ai-lab" className="w-full">
-            Back to Dashboard
-          </Link>
+          <Link href="/ai-lab">Back to Dashboard</Link>
         </Button>
 
         <div className="relative border-3 border-double p-6 bg-card">
@@ -142,7 +157,8 @@ export default function RepoScanner() {
             Git Repository Scanner :
           </h1>
           <p className="text-xs font-bold border-l-3 border-double pl-3 mb-6">
-            Initialize AST/Regex engine against a remote codebase.
+            Scan a public GitHub repository for code flaws, leaked secrets, and
+            vulnerable dependencies.
           </p>
 
           <form onSubmit={handleFormSubmit} className="flex flex-col gap-4">
@@ -174,9 +190,9 @@ export default function RepoScanner() {
                   onClick={() => setSelectedEngine("gemini")}
                   disabled={isLoading}
                   className={cn(
-                    "flex-1 border-3 border-double py-2 text-xs font-bold transition-all",
+                    "flex-1 border-3 border-double py-2 text-xs font-bold transition-all cursor-pointer",
                     selectedEngine === "gemini"
-                      ? "bg-blue-500/10 border-blue-500 text-blue-500"
+                      ? "bg-primary/10 border-primary text-primary"
                       : "bg-background text-foreground opacity-60 hover:opacity-100 hover:border-primary",
                   )}
                 >
@@ -187,9 +203,9 @@ export default function RepoScanner() {
                   onClick={() => setSelectedEngine("claude")}
                   disabled={isLoading}
                   className={cn(
-                    "flex-1 border-3 border-double py-2 text-xs font-bold transition-all",
+                    "flex-1 border-3 border-double py-2 text-xs font-bold transition-all cursor-pointer",
                     selectedEngine === "claude"
-                      ? "bg-orange-500/10 border-orange-500 text-orange-500"
+                      ? "bg-primary/10 border-primary text-primary"
                       : "bg-background text-foreground opacity-60 hover:opacity-100 hover:border-primary",
                   )}
                 >
@@ -235,29 +251,17 @@ export default function RepoScanner() {
               <div
                 className={cn(
                   "flex flex-col sm:flex-row items-start sm:items-center justify-between border-3 border-double p-3 gap-2",
-                  keyStatus.type === "global-forced" &&
-                    "border-orange-500 bg-orange-500/10",
-                  keyStatus.type === "personal-active" &&
-                    "border-blue-500 bg-blue-500/10",
-                  keyStatus.type === "personal-only" &&
-                    "border-blue-500 bg-blue-500/10",
-                  keyStatus.type === "global-fallback" &&
-                    "border-emerald-500 bg-emerald-500/10",
-                  keyStatus.type === "restricted" &&
-                    "border-destructive bg-destructive/10",
+                  keyStatus.type === "restricted"
+                    ? "border-destructive bg-destructive/10"
+                    : "border-primary bg-primary/10",
                 )}
               >
                 <span
                   className={cn(
                     "text-sm font-bold flex items-center gap-2",
-                    keyStatus.type === "global-forced" &&
-                      "text-orange-600 dark:text-orange-500",
-                    (keyStatus.type === "personal-active" ||
-                      keyStatus.type === "personal-only") &&
-                      "text-blue-600 dark:text-blue-500",
-                    keyStatus.type === "global-fallback" &&
-                      "text-emerald-600 dark:text-emerald-500",
-                    keyStatus.type === "restricted" && "text-destructive",
+                    keyStatus.type === "restricted"
+                      ? "text-destructive"
+                      : "text-primary",
                   )}
                 >
                   {keyStatus.label}
@@ -267,14 +271,9 @@ export default function RepoScanner() {
                     href="/me"
                     className={cn(
                       "text-xs font-bold hover:underline",
-                      keyStatus.type === "global-forced" &&
-                        "text-orange-600 dark:text-orange-500",
-                      (keyStatus.type === "personal-active" ||
-                        keyStatus.type === "personal-only") &&
-                        "text-blue-600 dark:text-blue-500",
-                      keyStatus.type === "global-fallback" &&
-                        "text-emerald-600 dark:text-emerald-500",
-                      keyStatus.type === "restricted" && "text-destructive",
+                      keyStatus.type === "restricted"
+                        ? "text-destructive"
+                        : "text-primary",
                     )}
                   >
                     {keyStatus.ctaText} in settings
@@ -286,15 +285,13 @@ export default function RepoScanner() {
             <button
               type="submit"
               disabled={isLoading || (!hasPersonalKey && !canUseSystemKeys)}
-              className="w-full border-3 border-double bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs py-3 disabled:opacity-50 transition-colors mt-2"
+              className="w-full border-3 border-double bg-primary text-primary-foreground hover:bg-primary/90 font-bold text-xs py-3 disabled:opacity-50 transition-colors mt-2 cursor-pointer"
             >
-              {isLoading
-                ? `Dispatching to ${selectedEngine}...`
-                : "Execute Scan"}
+              {isLoading ? "Starting scan..." : "Start Scan"}
             </button>
 
             {formErrors.global && (
-              <div className="border-3 border-double border-destructive bg-destructive/10 text-destructive p-3 text-xs font-bold text-center  animate-in fade-in-50 duration-200">
+              <div className="border-3 border-double border-destructive bg-destructive/10 text-destructive p-3 text-xs font-bold text-center animate-in fade-in-50 duration-200">
                 {formErrors.global}
               </div>
             )}

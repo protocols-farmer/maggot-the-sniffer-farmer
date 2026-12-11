@@ -1,6 +1,7 @@
 //src/features/api.routes.ts
 
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { inspect } from "node:util";
 import { pool } from "../db/psql.js";
 import { redisClient } from "../db/redis.js";
 import { authRoutes } from "./auth/auth.routes.js";
@@ -34,17 +35,7 @@ export const apiRoutes = async ({
       );
     } catch (err: any) {
       process.stderr.write(
-        JSON.stringify({
-          level: "ERROR",
-          context: "Health Check Failure",
-          error: err.message,
-          stack: err.stack,
-          timestamp: new Date().toISOString(),
-        }) + "\n",
-      );
-
-      process.stderr.write(
-        `[HEALTH_CRASH_DUMP] ${JSON.stringify(err, Object.getOwnPropertyNames(err), 2)}\n`,
+        `[HEALTH_CHECK_FAILURE] ${inspect(err, { depth: null })}\n`,
       );
 
       res.statusCode = 503;
@@ -59,18 +50,58 @@ export const apiRoutes = async ({
     return true;
   }
 
-  const authHandled = await authRoutes({ req, res, pathname });
+  let authHandled = false;
+  try {
+    authHandled = await authRoutes({ req, res, pathname });
+  } catch (err) {
+    process.stderr.write(
+      `[API_ROUTER_AUTH_ROUTES] authRoutes failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (authHandled) return true;
 
-  const adminHandled = await adminRoutes({ req, res, pathname, parseURL });
+  let adminHandled = false;
+  try {
+    adminHandled = await adminRoutes({ req, res, pathname, parseURL });
+  } catch (err) {
+    process.stderr.write(
+      `[API_ROUTER_ADMIN_ROUTES] adminRoutes failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (adminHandled) return true;
 
-  const geminiHandled = await geminiRoutes({ req, res, pathname });
+  let geminiHandled = false;
+  try {
+    geminiHandled = await geminiRoutes({ req, res, pathname });
+  } catch (err) {
+    process.stderr.write(
+      `[API_ROUTER_GEMINI_ROUTES] geminiRoutes failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (geminiHandled) return true;
-  const claudeHandled = await claudeRoutes({ req, res, pathname });
+  let claudeHandled = false;
+  try {
+    claudeHandled = await claudeRoutes({ req, res, pathname });
+  } catch (err) {
+    process.stderr.write(
+      `[API_ROUTER_CLAUDE_ROUTES] claudeRoutes failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (claudeHandled) return true;
 
-  const reportsHandled = await reportsRoutes({ req, res, pathname });
+  let reportsHandled = false;
+  try {
+    reportsHandled = await reportsRoutes({ req, res, pathname });
+  } catch (err) {
+    process.stderr.write(
+      `[API_ROUTER_REPORTS_ROUTES] reportsRoutes failed while handling ${req.method} ${pathname}: ${inspect(err, { depth: null })}\n`,
+    );
+    throw err;
+  }
   if (reportsHandled) return true;
 
   return false;

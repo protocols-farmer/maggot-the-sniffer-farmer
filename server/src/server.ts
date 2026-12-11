@@ -1,14 +1,31 @@
 //src/server.ts
 import http from "node:http";
-import { promisify } from "node:util";
+import { promises as fsp } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify, inspect } from "node:util";
+import { PORT, HOST, IS_DEV } from "./config/env.js";
 import { app } from "./app.js";
 import { connectWithRetry, pool } from "./db/psql.js";
 import { connectRedis } from "./db/redis.js";
 import { verifyCloudinary } from "./db/cloudinary.js";
 import { startTokenCleanupWorker } from "./workers/tokenCleanup.js";
 import { zombieRecoveryService } from "./features/ai/core-scanners/zombieRecovery.service.js";
-const PORT = process.env["PORT"] || "5000";
-const HOST = process.env["HOST"] || "0.0.0.0";
+import { abortAllClaudeScans } from "./features/ai/claude/claude.service.js";
+import { abortAllGeminiScans } from "./features/ai/gemini/gemini.service.js";
+
+process.on("unhandledRejection", (reason) => {
+  process.stderr.write(
+    `[UNHANDLED_REJECTION] ${inspect(reason, { depth: null })}\n`,
+  );
+});
+
+process.on("uncaughtException", (err) => {
+  process.stderr.write(
+    `[UNCAUGHT_EXCEPTION] ${inspect(err, { depth: null })}\n`,
+  );
+  process.exit(1);
+});
 
 const server = http.createServer(app);
 
@@ -38,27 +55,21 @@ const performGracefulShutdown = async (signal: string) => {
   }, 10000);
 
   try {
+    console.log("🫩  Aborting any active background scans...");
+    abortAllClaudeScans();
+    abortAllGeminiScans();
+
     console.log("🫩  Closing HTTP server (waiting for active requests)...");
     await closeServer();
 
     console.log("🫩  Closing Postgres DB connection pool...");
     await pool.end();
 
-    console.log("🫩  Closing Redis connection...");
-
     console.log("🫩  All services closed. Goodbye!");
     clearTimeout(forceExit);
     process.exit(0);
   } catch (err: any) {
-    process.stderr.write(
-      JSON.stringify({
-        level: "ERROR",
-        context: "Shutdown",
-        message: err.message,
-        stack: err.stack,
-        timestamp: new Date().toISOString(),
-      }) + "\n",
-    );
+    process.stderr.write(`[SHUTDOWN_ERROR] ${inspect(err, { depth: null })}\n`);
     process.exit(1);
   }
 };
@@ -66,17 +77,70 @@ const performGracefulShutdown = async (signal: string) => {
 process.on("SIGINT", () => performGracefulShutdown("SIGINT"));
 process.on("SIGTERM", () => performGracefulShutdown("SIGTERM"));
 
+const purgeStaleTempWorkspaces = async (): Promise<void> => {
+  const tempDir = os.tmpdir();
+  const STALE_AGE_MS = 60 * 60 * 1000; // 1 hour
+  const now = Date.now();
+  let removedCount = 0;
+
+  try {
+    const entries = await fsp.readdir(tempDir);
+    for (const entryName of entries) {
+      if (
+        !entryName.startsWith("appsec-git-workspace-") &&
+        !entryName.startsWith("appsec-semgrep-") &&
+        !entryName.startsWith("appsec-gitleaks-") &&
+        !entryName.startsWith("appsec-trivy-")
+      ) {
+        continue;
+      }
+
+      const fullPath = path.join(tempDir, entryName);
+      try {
+        const stat = await fsp.stat(fullPath);
+        if (now - stat.mtimeMs > STALE_AGE_MS) {
+          await fsp.rm(fullPath, { recursive: true, force: true });
+          removedCount++;
+        }
+      } catch (rmErr: any) {
+        process.stderr.write(
+          `[TEMP_SWEEP_WARN] Failed to inspect or remove stale temp path ${fullPath}: ${inspect(rmErr, { depth: null })}\n`,
+        );
+      }
+    }
+
+    if (removedCount > 0) {
+      console.log(
+        `🧹  Purged ${removedCount} stale scanner temp item(s) from ${tempDir}.`,
+      );
+    }
+  } catch (err: any) {
+    process.stderr.write(
+      `[TEMP_SWEEP_ERROR] Could not read OS temp directory ${tempDir}: ${inspect(err, { depth: null })}\n`,
+    );
+  }
+};
+
 const startServer = async () => {
   try {
     console.log("🥹  Initializing Production Environment...");
 
+    if (IS_DEV && HOST === "0.0.0.0") {
+      process.stderr.write(
+        "\n⚠️  [SECURITY_BOOT_WARNING] NODE_ENV=development is running bound to HOST=0.0.0.0! All login brute-force protections, ban checks, and global rate limiters are DISABLED while the server is reachable on all network interfaces. Never expose this configuration to the public internet.\n\n",
+      );
+    }
+
+    await purgeStaleTempWorkspaces();
     await verifyCloudinary();
     await connectWithRetry();
     await connectRedis();
 
     startTokenCleanupWorker();
     zombieRecoveryService.resumeZombies().catch((err) => {
-      console.error(`🫩  Failed to start Zombie Sweeper: ${err.message}`);
+      process.stderr.write(
+        `🫩  Failed to start Zombie Sweeper: ${inspect(err, { depth: null })}\n`,
+      );
     });
     server.listen(parseInt(PORT, 10), HOST, () => {
       console.log(`🥹  Server listening on http://${HOST}:${PORT}`);
@@ -106,6 +170,9 @@ const startServer = async () => {
 
     console.error(`🫩  Fatal startup error: ${error.message}`);
     console.error(`🫩  Root Cause: ${rootCause}`);
+    process.stderr.write(
+      `[STARTUP_RAW_ERROR] ${inspect(error, { depth: null })}\n`,
+    );
 
     process.exit(1);
   }

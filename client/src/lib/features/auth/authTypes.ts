@@ -11,6 +11,7 @@ export interface User {
 
   hasGeminiKey?: boolean;
   hasClaudeKey?: boolean;
+  preferSystemAiKey?: boolean;
   prefer_system_ai_key?: boolean;
   has_system_ai_access?: boolean;
   created_at?: string;

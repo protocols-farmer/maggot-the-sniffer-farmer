@@ -79,13 +79,13 @@ export default function Footer() {
 
         <div className="flex gap-4">
           <Link
-            href="privacy"
+            href="/privacy"
             className="text-sm hover:text-primary transition-colors"
           >
             Privacy Policy
           </Link>
           <Link
-            href="terms"
+            href="/terms"
             className="text-sm hover:text-primary transition-colors"
           >
             Terms of Service

@@ -1,18 +1,11 @@
 //src/db/psql.ts
 import pg from "pg";
-
+import { inspect } from "node:util";
+import { DATABASE_URL } from "../config/env.js";
 const { Pool } = pg;
 
-const connectionString = process.env["DATABASE_URL"];
-if (!connectionString) {
-  process.stderr.write(
-    "FATAL ERROR: DATABASE_URL is not defined in environment variables.\n",
-  );
-  process.exit(1);
-}
-
 const poolConfig: pg.PoolConfig = {
-  connectionString: connectionString,
+  connectionString: DATABASE_URL,
   max: 20,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -24,17 +17,7 @@ export const pool = new Pool(poolConfig);
 
 pool.on("error", (err: Error) => {
   process.stderr.write(
-    JSON.stringify({
-      level: "FATAL",
-      message: "Unexpected error on idle PostgreSQL client",
-      error: err.message,
-      code: (err as any).code,
-      stack: err.stack,
-      poolTotal: pool.totalCount,
-      poolIdle: pool.idleCount,
-      poolWaiting: pool.waitingCount,
-      timestamp: new Date().toISOString(),
-    }) + "\n",
+    `[PG_POOL_IDLE_ERROR] FATAL: Unexpected error on idle PostgreSQL client (poolTotal=${pool.totalCount}, poolIdle=${pool.idleCount}, poolWaiting=${pool.waitingCount}): ${inspect(err, { depth: null })}\n`,
   );
 });
 
@@ -54,19 +37,18 @@ export const connectWithRetry = async (maxRetries = 5): Promise<boolean> => {
       const delay = Math.pow(2, i - 1) * 1000 + Math.random() * 1000;
 
       process.stderr.write(
-        JSON.stringify({
-          level: "ERROR",
-          attempt: i,
-          message: "Database connection failed",
-          code: (err as any).code,
-          detail: (err as any).detail,
-          stack: lastError.stack,
-          timestamp: new Date().toISOString(),
-        }) + "\n",
+        `[DB_CONNECT_RETRY] Database connection failed on attempt ${i} of ${maxRetries}: ${inspect(err, { depth: null })}\n`,
       );
 
       if (i === maxRetries) break;
-      await new Promise((resolve) => setTimeout(resolve, delay));
+      try {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+      } catch (delayErr) {
+        process.stderr.write(
+          `[DB_CONNECT_RETRY_DELAY] Waiting before the next database connection attempt failed: ${inspect(delayErr, { depth: null })}\n`,
+        );
+        throw delayErr;
+      }
     }
   }
 

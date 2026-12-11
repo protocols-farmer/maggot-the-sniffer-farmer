@@ -1,30 +1,58 @@
 //src/app.ts
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { inspect } from "node:util";
 import { apiRoutes } from "./features/api.routes.js";
 import { redisClient } from "./db/redis.js";
+import { pool } from "./db/psql.js";
 import jwt from "jsonwebtoken";
 import type { JWTPayload } from "./features/auth/auth.types.js";
-
-const ACCESS_TOKEN_SECRET = process.env["ACCESS_TOKEN_SECRET"];
-const rawAllowedOrigins = process.env["CLIENT_URL"];
-
-if (!ACCESS_TOKEN_SECRET || !rawAllowedOrigins) {
-  process.stderr.write(
-    "FATAL ERROR: Environment variables ACCESS_TOKEN_SECRET or CLIENT_URL missing.\n",
-  );
-  process.exit(1);
-}
-
-const allowedOrigins = rawAllowedOrigins.split(",").map((o) => o.trim());
+import {
+  ACCESS_TOKEN_SECRET,
+  CLIENT_URL,
+  ALLOWED_ORIGINS,
+  TRUSTED_PROXY_HOPS,
+  IS_DEV,
+} from "./config/env.js";
+let hasWarnedForwardedHeaderIgnored = false;
+let hasWarnedForwardedHeaderTooShort = false;
 
 export const app = async (
   req: IncomingMessage,
   res: ServerResponse,
 ): Promise<void> => {
   const startTime = process.hrtime();
+  let ip = req.socket.remoteAddress || "unknown_ip";
+  const forwardedHeader = String(req.headers["x-forwarded-for"] || "");
+  const forwardedEntries = forwardedHeader
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+  if (
+    TRUSTED_PROXY_HOPS === 0 &&
+    forwardedEntries.length > 0 &&
+    !hasWarnedForwardedHeaderIgnored
+  ) {
+    hasWarnedForwardedHeaderIgnored = true;
+    process.stderr.write(
+      `[PROXY_CONFIG_WARN] Received X-Forwarded-For ${JSON.stringify(forwardedHeader)} but TRUSTED_PROXY_HOPS=0, so the header is ignored. If a reverse proxy is in front of Node, every user currently looks like the proxy IP (${ip}). Set TRUSTED_PROXY_HOPS to the number of proxies in front of Node.\n`,
+    );
+  }
+  if (TRUSTED_PROXY_HOPS > 0) {
+    const clientEntry =
+      forwardedEntries[forwardedEntries.length - TRUSTED_PROXY_HOPS];
+    if (clientEntry) {
+      ip = clientEntry;
+    } else if (!hasWarnedForwardedHeaderTooShort) {
+      hasWarnedForwardedHeaderTooShort = true;
+      process.stderr.write(
+        `[PROXY_CONFIG_WARN] TRUSTED_PROXY_HOPS=${TRUSTED_PROXY_HOPS} but X-Forwarded-For has ${forwardedEntries.length} entries (${JSON.stringify(forwardedHeader)}). Falling back to the socket address ${ip}. Lower TRUSTED_PROXY_HOPS or check that the proxy forwards the header.\n`,
+      );
+    }
+  }
 
+  res.setHeader("Vary", "Origin");
   const origin = req.headers.origin || "";
-  if (allowedOrigins.includes(origin)) {
+  if (ALLOWED_ORIGINS.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
   }
   res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -43,7 +71,7 @@ export const app = async (
 
   res.setHeader(
     "Content-Security-Policy",
-    `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ${rawAllowedOrigins.replace(/,/g, " ")}`,
+    `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' ${CLIENT_URL.replace(/,/g, " ")}`,
   );
 
   res.on("finish", () => {
@@ -56,13 +84,15 @@ export const app = async (
         url: req.url,
         status: res.statusCode,
         duration: `${durationInMs}ms`,
-        ip: String(
-          req.headers["x-forwarded-for"] || req.socket.remoteAddress,
-        ).split(",")[0],
+        ip: ip,
         userAgent: req.headers["user-agent"],
       };
       process.stdout.write(JSON.stringify(log) + "\n");
-    } catch {}
+    } catch (logErr) {
+      process.stderr.write(
+        `[ACCESS_LOG_ERROR] Failed writing HTTP access log: ${inspect(logErr, { depth: null })}\n`,
+      );
+    }
   });
 
   if (req.method === "OPTIONS") {
@@ -71,18 +101,12 @@ export const app = async (
     return;
   }
 
-  const ip =
-    String(req.headers["x-forwarded-for"] || req.socket.remoteAddress).split(
-      ",",
-    )[0] || "unknown_ip";
   const redisKey = `ratelimit:global:${ip}`;
 
-  if (process.env["NODE_ENV"] !== "development") {
+  if (!IS_DEV) {
     try {
+      await redisClient.set(redisKey, 0, { nx: true, ex: 60 });
       const currentCount = await redisClient.incr(redisKey);
-      if (currentCount === 1) {
-        await redisClient.expire(redisKey, 60);
-      }
 
       if (currentCount > 500) {
         res.statusCode = 429;
@@ -92,10 +116,23 @@ export const app = async (
       }
     } catch (err) {
       process.stderr.write(
-        `[REDIS_NETWORK_WARN] Rate limiter bypassed due to offline status: ${(err as Error).message}\n`,
+        `[REDIS_NETWORK_WARN] Rate limiter bypassed due to offline status: ${inspect(err, { depth: null })}\n`,
       );
     }
   }
+
+  const protocol = (req.socket as any).encrypted ? "https" : "http";
+  const baseURL = `${protocol}://${req.headers.host || "localhost"}`;
+  let parseURL: URL;
+  try {
+    parseURL = new URL(req.url || "/", baseURL);
+  } catch (urlErr) {
+    process.stderr.write(
+      `[APP_URL_PARSE] Failed to parse request URL ${JSON.stringify(req.url)} against base ${JSON.stringify(baseURL)}: ${inspect(urlErr, { depth: null })}\n`,
+    );
+    throw urlErr;
+  }
+  const { pathname } = parseURL;
 
   let isMaintenance = "false";
   try {
@@ -103,11 +140,19 @@ export const app = async (
     isMaintenance = maintenanceRes || "false";
   } catch (err) {
     process.stderr.write(
-      `[REDIS_NETWORK_WARN] Maintenance check bypassed due to offline status: ${(err as Error).message}\n`,
+      `[REDIS_NETWORK_WARN] Maintenance check bypassed due to offline status: ${inspect(err, { depth: null })}\n`,
     );
   }
 
-  if (isMaintenance === "true") {
+  const isMaintenanceExempt =
+    (pathname === "/api/v1/auth/login" && req.method === "POST") ||
+    (pathname === "/api/v1/auth/refresh" && req.method === "POST") ||
+    (pathname === "/api/v1/auth/logout" && req.method === "POST") ||
+    (pathname === "/api/v1/auth/ban-check" && req.method === "GET") ||
+    (pathname === "/api/v1/admin/maintenance" && req.method === "GET") ||
+    (pathname === "/api/v1/health" && req.method === "GET");
+
+  if (isMaintenance === "true" && !isMaintenanceExempt) {
     const authHeader = req.headers.authorization;
     let isSuperAdmin = false;
 
@@ -117,17 +162,22 @@ export const app = async (
 
         if (!token) throw new Error("Missing token string");
 
-        const decoded = jwt.verify(
-          token,
-          ACCESS_TOKEN_SECRET as string,
-        ) as unknown as JWTPayload;
+        const decoded = jwt.verify(token, ACCESS_TOKEN_SECRET as string, {
+          algorithms: ["HS256"],
+        }) as unknown as JWTPayload;
 
-        if (decoded.role === "super_admin" && decoded.token_use === "access") {
-          isSuperAdmin = true;
+        if (decoded.token_use === "access" && decoded.id) {
+          const roleRes = await pool.query(
+            "SELECT role FROM users WHERE id = $1;",
+            [decoded.id],
+          );
+          if (roleRes.rows[0]?.role === "super_admin") {
+            isSuperAdmin = true;
+          }
         }
       } catch (err) {
         process.stderr.write(
-          `[MAINTENANCE] Token Verify Error: ${(err as Error).message}\n`,
+          `[MAINTENANCE] Token/Role Verify Error: ${inspect(err, { depth: null })}\n`,
         );
       }
     }
@@ -140,7 +190,11 @@ export const app = async (
           "maintenance:message",
         );
         if (customMessage) message = customMessage;
-      } catch (err) {}
+      } catch (err) {
+        process.stderr.write(
+          `[MAINTENANCE] Failed fetching custom maintenance message from Redis: ${inspect(err, { depth: null })}\n`,
+        );
+      }
 
       res.statusCode = 503;
       res.setHeader("Content-Type", "application/json");
@@ -150,24 +204,48 @@ export const app = async (
   }
 
   if (["POST", "PATCH", "PUT"].includes(req.method || "")) {
+    const isAvatarUpload = pathname === "/api/v1/auth/upload-avatar";
+    const maxBodyBytes = isAvatarUpload ? 1024 * 1024 + 65536 : 1024 * 1024;
     const contentLength = parseInt(req.headers["content-length"] || "0", 10);
 
-    if (contentLength > 1024 * 1024) {
+    if (contentLength > maxBodyBytes) {
       res.statusCode = 413;
       res.setHeader("Content-Type", "application/json");
       res.end(
         JSON.stringify({
-          error: "Payload too large. Max 1MB allowed for JSON.",
+          error: isAvatarUpload
+            ? "Payload too large. Max 1MB image allowed."
+            : "Payload too large. Max 1MB allowed for JSON.",
         }),
       );
       return;
     }
-  }
 
-  const protocol = (req.socket as any).encrypted ? "https" : "http";
-  const baseURL = `${protocol}://${req.headers.host || "localhost"}`;
-  const parseURL = new URL(req.url || "/", baseURL);
-  const { pathname } = parseURL;
+    let receivedBytes = 0;
+    let payloadLimitExceeded = false;
+    req.on("data", (chunk: Buffer) => {
+      receivedBytes += chunk.length;
+      if (receivedBytes > maxBodyBytes && !payloadLimitExceeded) {
+        payloadLimitExceeded = true;
+        process.stderr.write(
+          `[PAYLOAD_LIMIT] Rejected oversized stream on ${JSON.stringify(pathname)} (${receivedBytes} bytes > ${maxBodyBytes} bytes)\n`,
+        );
+        if (!res.headersSent) {
+          res.statusCode = 413;
+          res.setHeader("Content-Type", "application/json");
+          res.end(
+            JSON.stringify({
+              error: isAvatarUpload
+                ? "Payload too large. Max 1MB image allowed."
+                : "Payload too large. Max 1MB allowed for JSON.",
+            }),
+          );
+        }
+        req.destroy();
+      }
+    });
+    req.pause();
+  }
 
   if (pathname === "/") {
     res.statusCode = 200;
@@ -188,7 +266,7 @@ export const app = async (
       JSON.stringify({
         level: "FATAL",
         context: "Request Handling Error",
-        error: (err as Error).message,
+        error: inspect(err, { depth: null }),
       }) + "\n",
     );
     if (!res.headersSent) {

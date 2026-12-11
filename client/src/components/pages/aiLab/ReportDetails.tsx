@@ -118,7 +118,7 @@ export default function ReportDetails({
   const handleCancelScan = async () => {
     if (
       !window.confirm(
-        "Are you sure you want to abort this scan? This cannot be undone.",
+        "Are you sure you want to cancel this scan? This cannot be undone.",
       )
     )
       return;
@@ -135,7 +135,7 @@ export default function ReportDetails({
       console.error("Failed to cancel scan:", err);
 
       setCancelErrorMsg(
-        err?.data?.error || err?.message || "Failed to cancel the scan.",
+        err?.data?.error || "Failed to cancel the scan.",
       );
     }
   };
@@ -206,11 +206,13 @@ export default function ReportDetails({
       if (blob.type === "application/json") {
         const text = await blob.text();
         const json = JSON.parse(text);
-        throw new Error(
+        setDownloadStatus("error");
+        setDownloadErrorMsg(
           json.error ||
             json.message ||
             "The server rejected the PDF generation request.",
         );
+        return;
       }
 
       triggerFileDownload(blob, `${engine}_audit_${reportId}.pdf`);
@@ -234,10 +236,7 @@ export default function ReportDetails({
         } catch (parseErr) {}
       } else {
         extractedMessage =
-          error?.message ||
-          error?.data?.error ||
-          error?.data?.message ||
-          extractedMessage;
+          error?.data?.error || error?.data?.message || extractedMessage;
       }
 
       setDownloadErrorMsg(extractedMessage);
@@ -251,12 +250,11 @@ export default function ReportDetails({
           Report not found or access denied.
         </div>
         <Button
+          asChild
           variant="outline"
           className="rounded-none border-3 border-double mt-4"
         >
-          <Link href="/ai-lab" className="w-full">
-            Back to Dashboard
-          </Link>
+          <Link href="/ai-lab">Back to Dashboard</Link>
         </Button>
       </div>
     );
@@ -264,10 +262,12 @@ export default function ReportDetails({
 
   return (
     <div className="max-w-6xl mx-auto space-y-6">
-      <Button variant="outline" className="rounded-none border-3 border-double">
-        <Link href="/ai-lab" className="w-full">
-          Back to Dashboard
-        </Link>
+      <Button
+        asChild
+        variant="outline"
+        className="rounded-none border-3 border-double"
+      >
+        <Link href="/ai-lab">Back to Dashboard</Link>
       </Button>
       <div className="relative border-3 border-double p-6 bg-card flex flex-col gap-4">
         <CornerFlourish className="-top-1 -left-1" />
@@ -280,18 +280,11 @@ export default function ReportDetails({
             Audit Report: {reportId}
           </h2>
           <div className="flex items-center gap-3 flex-wrap">
-            <span
-              className={cn(
-                "text-sm font-bold border-3 border-double px-2 py-1 ",
-                engine === "claude"
-                  ? "text-orange-500 border-orange-500 bg-orange-500/10"
-                  : "text-blue-500 border-blue-500 bg-blue-500/10",
-              )}
-            >
+            <span className="text-sm font-bold border-3 border-double border-primary text-primary bg-primary/10 px-2 py-1">
               Engine: {engine}
             </span>
             {activeReport?.ai_model && (
-              <span className="text-sm font-bold border-3 border-double px-2 py-1  opacity-80">
+              <span className="text-sm font-bold border-3 border-double px-2 py-1 opacity-80">
                 Model: {activeReport.ai_model}
               </span>
             )}
@@ -304,7 +297,7 @@ export default function ReportDetails({
             )}
             <span
               className={cn(
-                "text-xs font-bold border-3 border-double px-3 py-1 w-fit ",
+                "text-xs font-bold border-3 border-double px-3 py-1 w-fit",
                 isScanRunning
                   ? "animate-pulse border-primary text-primary"
                   : activeReport?.status === "failed"
@@ -321,7 +314,7 @@ export default function ReportDetails({
 
         {pollingError && (
           <div className="border-3 border-double border-destructive p-4 bg-destructive/10 flex flex-col gap-2 mt-2">
-            <span className="text-xs font-bold text-destructive ">
+            <span className="text-xs font-bold text-destructive">
               Could not fetch report status
             </span>
             <p className="text-xs font-bold opacity-80">
@@ -341,7 +334,7 @@ export default function ReportDetails({
             <button
               type="button"
               onClick={() => setPollInterval(3000)}
-              className="self-start border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground transition-colors"
+              className="self-start border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground transition-colors cursor-pointer"
             >
               Retry
             </button>
@@ -355,7 +348,7 @@ export default function ReportDetails({
               title={
                 totalChunks > 0
                   ? `Analyzing code... (Processed Chunk ${completedChunks} of ${totalChunks})`
-                  : "Preparing scan..."
+                  : "Scanning target..."
               }
             />
 
@@ -365,19 +358,18 @@ export default function ReportDetails({
                   <span>Estimated Time Remaining:</span>
                   <span
                     className={cn(
-                      isRetrying
-                        ? "text-yellow-500 animate-pulse"
-                        : "text-primary",
+                      "text-primary",
+                      isRetrying && "animate-pulse",
                     )}
                   >
                     {estimatedSecondsLeft > 0
                       ? `~${displayMinutes}m ${displaySeconds}s`
-                      : "Finalizing execution..."}
+                      : "Finishing up..."}
                   </span>
                 </div>
 
                 {isRetrying ? (
-                  <div className="border-3 border-double border-yellow-500 text-yellow-500 bg-yellow-500/10 p-4 text-xs font-bold animate-pulse flex flex-col gap-1">
+                  <div className="border-3 border-double border-primary text-primary bg-primary/10 p-4 text-xs font-bold animate-pulse flex flex-col gap-1">
                     <span>Connection Delayed / Retrying</span>
                     <span className="opacity-80">
                       The AI provider is taking longer to respond than expected.
@@ -398,28 +390,27 @@ export default function ReportDetails({
                     </span>
                   </div>
                 )}
-
-                <div className="flex flex-col gap-2 border-t-3 border-double border-foreground/10 pt-3 mt-1">
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      onClick={handleCancelScan}
-                      disabled={isCancelling}
-                      className="border-3 border-double border-destructive text-destructive px-4 py-2 text-xs font-bold hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50 transition-colors cursor-pointer"
-                    >
-                      Button{" "}
-                      {isCancelling ? "Cancelling..." : "[ X ] Cancel Scan"}
-                    </button>
-                  </div>
-
-                  {cancelErrorMsg && (
-                    <div className="text-xs font-bold border-3 border-double border-destructive text-destructive bg-destructive/10 px-3 py-2 text-right">
-                      {cancelErrorMsg}
-                    </div>
-                  )}
-                </div>
               </div>
             )}
+
+            <div className="flex flex-col gap-2 border-t-3 border-double border-foreground/10 pt-3 mt-1">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleCancelScan}
+                  disabled={isCancelling}
+                  className="border-3 border-double border-destructive text-destructive px-4 py-2 text-xs font-bold hover:bg-destructive hover:text-destructive-foreground disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {isCancelling ? "Cancelling..." : "[ X ] Cancel Scan"}
+                </button>
+              </div>
+
+              {cancelErrorMsg && (
+                <div className="text-xs font-bold border-3 border-double border-destructive text-destructive bg-destructive/10 px-3 py-2 text-right">
+                  {cancelErrorMsg}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -431,7 +422,7 @@ export default function ReportDetails({
               {activeReport?.status === "cancelled" && (
                 <div className="border-3 border-double border-muted-foreground p-4 bg-muted/20 flex flex-col gap-2">
                   <span className="text-sm font-bold text-muted-foreground">
-                    Scan Aborted by User
+                    Scan Cancelled by User
                   </span>
                   <span className="opacity-90 text-xs">
                     Showing partial results. {activeFindings.length}{" "}
@@ -455,7 +446,7 @@ export default function ReportDetails({
                     <span className="opacity-90 text-xs">
                       Showing partial results. {activeFindings.length}{" "}
                       vulnerabilities were identified before the scanner
-                      encountered a fatal error.
+                      encountered an error.
                     </span>
                     {activeReport?.status_message && (
                       <div className="text-xs font-mono opacity-60 border-l-2 border-destructive pl-3 py-1 mt-2">
@@ -502,9 +493,9 @@ export default function ReportDetails({
 
               {activeReport.engine_warnings &&
                 activeReport.engine_warnings.length > 0 && (
-                  <div className="border-3 border-double border-yellow-500 p-4 bg-yellow-500/10 flex flex-col gap-2">
-                    <span className="text-xs font-bold text-yellow-500 ">
-                      Engine Warnings ({activeReport.engine_warnings.length})
+                  <div className="border-3 border-double border-primary p-4 bg-primary/10 flex flex-col gap-2">
+                    <span className="text-xs font-bold text-primary">
+                      Scanner Warnings ({activeReport.engine_warnings.length})
                     </span>
                     <ul className="list-disc list-inside text-xs font-bold opacity-80 space-y-1">
                       {activeReport.engine_warnings.map(
@@ -524,7 +515,7 @@ export default function ReportDetails({
 
                   {activeReport?.status_message && (
                     <span className="opacity-80 text-xs block mt-2">
-                      Backend Log: {activeReport.status_message}
+                      Details: {activeReport.status_message}
                     </span>
                   )}
                 </div>
@@ -533,9 +524,10 @@ export default function ReportDetails({
                   <div className="flex items-center justify-between border-3 border-double bg-background p-3">
                     <span className="text-xs font-bold">View Mode:</span>
                     <button
+                      type="button"
                       onClick={() => setGroupSimilar(!groupSimilar)}
                       className={cn(
-                        "border-3 border-double px-3 py-1 text-xs font-bold transition-colors",
+                        "border-3 border-double px-3 py-1 text-xs font-bold transition-colors cursor-pointer",
                         groupSimilar
                           ? "bg-primary text-primary-foreground"
                           : "hover:bg-primary hover:text-primary-foreground",
@@ -559,9 +551,10 @@ export default function ReportDetails({
                   {meta && meta.totalPages > 1 && (
                     <div className="flex items-center justify-between border-t-3 border-double pt-4 mt-2">
                       <button
+                        type="button"
                         onClick={() => setPage((p) => Math.max(1, p - 1))}
                         disabled={page === 1}
-                        className="border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-foreground transition-colors"
+                        className="border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-foreground transition-colors cursor-pointer"
                       >
                         Previous
                       </button>
@@ -569,11 +562,12 @@ export default function ReportDetails({
                         Page {meta.currentPage} of {meta.totalPages}
                       </span>
                       <button
+                        type="button"
                         onClick={() =>
                           setPage((p) => Math.min(meta.totalPages, p + 1))
                         }
                         disabled={page === meta.totalPages}
-                        className="border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-foreground transition-colors"
+                        className="border-3 border-double px-3 py-1 text-xs font-bold hover:bg-primary hover:text-primary-foreground disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-foreground transition-colors cursor-pointer"
                       >
                         Next
                       </button>
@@ -589,7 +583,7 @@ export default function ReportDetails({
           activeFindings.length === 0 && (
             <div className="border-3 border-double border-destructive p-4 bg-destructive/10 flex flex-col gap-3 mt-2">
               <span className="text-xs font-bold text-destructive">
-                Scan Failed{" "}
+                Scan Failed
               </span>
 
               {activeReport?.status_message && (
@@ -606,7 +600,8 @@ export default function ReportDetails({
                   )
                 ) : (
                   <li>
-                    The scanner crashed or timed out while fetching the target.
+                    The scanner encountered an error or timed out while fetching
+                    the target.
                   </li>
                 )}
               </ul>

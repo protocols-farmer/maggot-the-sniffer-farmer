@@ -15,13 +15,16 @@ export interface AiKeyStatus {
 export function getAiKeyStatus(
   user: any,
   engine: "gemini" | "claude",
+  globalAllowed?: boolean,
 ): AiKeyStatus {
   const isAdmin = user?.role === "admin" || user?.role === "super_admin";
-  const canUseSystemKeys = user?.has_system_ai_access === true || isAdmin;
+  const canUseSystemKeys =
+    user?.has_system_ai_access === true || isAdmin || globalAllowed === true;
   const hasPersonalKey =
     engine === "gemini" ? !!user?.hasGeminiKey : !!user?.hasClaudeKey;
 
-  const preferSystem = user?.preferSystemAiKey === true;
+  const preferSystem =
+    user?.preferSystemAiKey === true || user?.prefer_system_ai_key === true;
 
   if (!hasPersonalKey && !canUseSystemKeys) {
     return {
